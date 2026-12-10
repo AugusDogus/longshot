@@ -53,6 +53,39 @@ public class ScrollMotionTest {
         assertEquals(Integer.valueOf(662), s.distance(new Viewport.Distance(662), false));
         assertNull(s.distance(new Viewport.Distance(659), false));
     }
+    @Test public void lateChromeOffsetLocatesTheFrameBeforeTheNextSwipe() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 43, 2424);
+        assertEquals(Integer.valueOf(759), s.distance(new Viewport.Distance(759), false));
+        s.checkpoint(759);
+        assertTrue(s.rebase(760, 2424));
+        s.record(-1, -1, 1250, 2424);
+        assertEquals(Integer.valueOf(490), s.distance(new Viewport.Distance(490), false));
+    }
+    @Test public void offsetThatContradictsTheMeasuredFrameStillCountsAsMotion() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 0, 0);
+        s.checkpoint();
+        s.record(-1, -1, 700, 0);
+        s.checkpoint(700);
+        assertTrue(s.rebase(701, 0));
+        assertFalse(s.rebase(900, 0));
+        s.record(-1, -1, 900, 0);
+        assertFalse(s.rebase(1000, 0));
+        assertEquals(Integer.valueOf(199), s.distance(Viewport.Missing.INSTANCE, false));
+    }
+    @Test public void remainingUsesTheLatestReportedRange() {
+        ScrollMotion s = new ScrollMotion();
+        assertNull(s.remaining());
+        s.record(0, 40, 40, 0);
+        assertNull(s.remaining());
+        s.record(-1, -1, 1526, 2032);
+        assertEquals(Integer.valueOf(506), s.remaining());
+        s.checkpoint(506);
+        assertEquals(Integer.valueOf(506), s.remaining());
+        s.record(-1, -1, 2040, 2032);
+        assertEquals(Integer.valueOf(0), s.remaining());
+    }
     @Test public void movingViewportRequiresScreenCoordinates() {
         ScrollMotion s = new ScrollMotion();
         s.record(0, 50, 150, 0);

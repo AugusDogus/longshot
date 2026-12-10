@@ -4,8 +4,9 @@ package dev.longshot.pixel;
 final class ScrollMotion {
     private long sum;
     private boolean received, complete = true, horizontal;
-    private Integer startOffset, endOffset;
+    private Integer startOffset, endOffset, captured;
     private boolean atReportedBottom;
+    private int reportedY = -1, reportedMax;
     int revision;
 
     void record(int dx, int dy, int y, int maxY) {
@@ -17,9 +18,15 @@ final class ScrollMotion {
         endOffset = y >= 0 ? Integer.valueOf(y) : null;
         // Both fields default to zero when a view omits its range.
         atReportedBottom = maxY > 0 && y == maxY;
+        report(y, maxY);
     }
 
     boolean atReportedBottom() { return atReportedBottom; }
+
+    private void report(int y, int maxY) { reportedY = y; reportedMax = maxY; }
+
+    /** Pixels left to scroll by the latest report, or null when the view omits its range. */
+    Integer remaining() { return reportedMax > 0 && reportedY >= 0 ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null; }
 
     Integer distance(Viewport.Evidence geometry, boolean movedOrigin) {
         if (horizontal || geometry == Viewport.Conflict.INSTANCE) return null;
@@ -43,7 +50,24 @@ final class ScrollMotion {
         return measured.intValue();
     }
 
-    void checkpoint() {
+    /**
+     * Chrome can report a WebView's final offset, without a delta, after the frame was captured.
+     * Before the next swipe, such a report locates that frame. It must match the frame's measured
+     * offset when one is known, so a scroll by hand still counts as motion.
+     */
+    boolean rebase(int y, int maxY) {
+        if (received || y < 0 || (captured != null && Math.abs(captured - y) > 1)) return false;
+        startOffset = y;
+        captured = y;
+        report(y, maxY);
+        return true;
+    }
+
+    void checkpoint() { checkpoint(null); }
+
+    /** Starts the next frame's motion. {@code distance} is the measured shift of the frame just taken. */
+    void checkpoint(Integer distance) {
+        captured = startOffset != null && distance != null ? Integer.valueOf(startOffset + distance) : null;
         if (received) startOffset = endOffset;
         sum = 0;
         received = false;

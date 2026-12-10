@@ -32,7 +32,7 @@ public final class CaptureService extends AccessibilityService {
     private Viewport previous;
     private ScrollMotion motion;
     private static final int QUIET_MS = 100;
-    private long lastScroll;
+    private long lastScroll, framed;
     private File directory;
     private int generation, count;
     private boolean continuous;
@@ -51,6 +51,8 @@ public final class CaptureService extends AccessibilityService {
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if ((stage != Stage.READY && stage != Stage.SCROLLING && stage != Stage.READING) || target == null || motion == null || e.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED ||
                 e.getWindowId() != target.id() || target.node() == null || !target.node().equals(e.getSource())) return;
+        // Shortly after a frame, an offset with no delta is a late report of where that frame was.
+        if (stage == Stage.READY && e.getScrollDeltaY() == -1 && SystemClock.uptimeMillis() - framed < 1500 && motion.rebase(e.getScrollY(), e.getMaxScrollY())) return;
         motion.record(e.getScrollDeltaX(), e.getScrollDeltaY(), e.getScrollY(), e.getMaxScrollY());
         lastScroll = SystemClock.uptimeMillis();
     }
@@ -196,9 +198,14 @@ public final class CaptureService extends AccessibilityService {
         show(Stage.SCROLLING);
         if (previous == null) { finishStep("This app didn’t expose a scroll area. Save the current screenshot."); return; }
         Rect r = previous.bounds();
-        float x = r.exactCenterX(), end = r.top + r.height() * 0.33f;
+        float x = r.exactCenterX(), start = r.top + r.height() * 0.71f;
+        // Stop at the end of a reported range. Dragging past it can close an overlay, such as
+        // Google's AI Mode pane, and move the page under the next frame.
+        Integer remaining = motion.remaining();
+        float end = remaining == null ? r.top + r.height() * 0.33f :
+                Math.max(r.top + r.height() * 0.33f, start - remaining - ViewConfiguration.get(this).getScaledTouchSlop());
         Path path = new Path();
-        path.moveTo(x, r.top + r.height() * 0.71f);
+        path.moveTo(x, start);
         path.lineTo(x, end);
         // Hold the endpoint briefly to release with zero velocity and leave a reliable overlap.
         GestureDescription.StrokeDescription swipe = new GestureDescription.StrokeDescription(path, 0, 320, true);
@@ -243,6 +250,15 @@ public final class CaptureService extends AccessibilityService {
             ui.postDelayed(() -> shoot(token, retry, settle + 1), 180);
             return;
         }
+        if (previous != null && current != null && settle < 6) {
+            Viewport.Evidence shift = previous.childDistance(current);
+            // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
+            // While children agree on a shift that the offsets contradict, give them time to catch up.
+            if (shift instanceof Viewport.Distance && motion.distance(shift, previous.bounds().top != current.bounds().top) == null) {
+                ui.postDelayed(() -> shoot(token, retry, settle + 1), 200);
+                return;
+            }
+        }
         boolean canScroll = current != null && !motion.atReportedBottom() &&
                 Target.verticalScroll(target.node()) == Target.VerticalScroll.MORE;
         takeScreenshotOfWindow(target.id(), getMainExecutor(), new TakeScreenshotCallback() {
@@ -269,7 +285,7 @@ public final class CaptureService extends AccessibilityService {
                 Viewport.Evidence fromChildren = previous == null || current == null ? Viewport.Missing.INSTANCE : previous.childDistance(current);
                 boolean movedOrigin = previous != null && current != null && previous.bounds().top != current.bounds().top;
                 Integer distance = motion.distance(fromChildren, movedOrigin);
-                motion.checkpoint();
+                motion.checkpoint(distance);
                 Frames session = frames;
                 Target area = target;
                 worker.execute(() -> {
@@ -291,6 +307,7 @@ public final class CaptureService extends AccessibilityService {
                         if (token != generation) return;
                         if (result != Frames.Result.ADDED) { finishStep(result.message); return; }
                         previous = current;
+                        framed = SystemClock.uptimeMillis();
                         count++;
                         if (!offerMore) continuous = false;
                         show(offerMore ? Stage.READY : Stage.FINISHED);
