@@ -196,9 +196,10 @@ public final class CaptureService extends AccessibilityService {
         show(Stage.SCROLLING);
         if (previous == null) { finishStep("This app didn’t expose a scroll area. Save the current screenshot."); return; }
         Rect r = previous.bounds();
+        float x = r.exactCenterX(), end = r.top + r.height() * 0.33f;
         Path path = new Path();
-        path.moveTo(r.exactCenterX(), r.top + r.height() * 0.71f);
-        path.lineTo(r.exactCenterX(), r.top + r.height() * 0.33f);
+        path.moveTo(x, r.top + r.height() * 0.71f);
+        path.lineTo(x, end);
         // Hold the endpoint briefly to release with zero velocity and leave a reliable overlap.
         GestureDescription.StrokeDescription swipe = new GestureDescription.StrokeDescription(path, 0, 320, true);
         int token = generation;
@@ -211,7 +212,10 @@ public final class CaptureService extends AccessibilityService {
             @Override public void onCompleted(GestureDescription gesture) {
                 if (token != generation) return;
                 show(Stage.READING);
-                Path hold = new Path(); hold.moveTo(r.exactCenterX(), r.top + r.height() * 0.33f);
+                // A stationary pointer injects no moves. ScrollView, which React Native lists use,
+                // reads its fling velocity before it records the lift, so it would fling at the
+                // swipe's speed. Creeping one pixel keeps the latest samples near zero velocity.
+                Path hold = new Path(); hold.moveTo(x, end); hold.lineTo(x, end - 1);
                 GestureDescription release = new GestureDescription.Builder().addStroke(swipe.continueStroke(hold, 0, 120, false)).build();
                 if (!dispatchGesture(release, new GestureResultCallback() {
                     @Override public void onCompleted(GestureDescription g) { ui.postDelayed(() -> shoot(token, 0, 0), 32); }
