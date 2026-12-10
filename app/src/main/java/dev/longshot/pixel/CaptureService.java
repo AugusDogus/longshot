@@ -129,6 +129,8 @@ public final class CaptureService extends AccessibilityService {
         text.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         bar.addView(text);
     }
+    // More's touch listener only watches for the lift and returns false, so the button still clicks.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private void show(Stage s) {
         stage = s;
         bar.removeAllViews();
@@ -136,7 +138,16 @@ public final class CaptureService extends AccessibilityService {
             case ARMED -> { control("Capture", R.drawable.ic_capture, true, this::first); dismissControl("Close"); }
             case READY -> {
                 Button more = control("More", R.drawable.ic_more, true, this::step);
-                more.setOnLongClickListener(v -> { continuous = true; step(); return true; });
+                // Android drops an injected swipe while a finger is still on the screen, so a held
+                // More starts scrolling when it is released. TalkBack's long press has no finger down.
+                boolean[] touching = { false };
+                more.setOnTouchListener((v, event) -> {
+                    int action = event.getActionMasked();
+                    touching[0] = action == MotionEvent.ACTION_DOWN || (touching[0] && action == MotionEvent.ACTION_MOVE);
+                    if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && continuous) ui.post(this::step);
+                    return false;
+                });
+                more.setOnLongClickListener(v -> { continuous = true; if (!touching[0]) step(); return true; });
                 control("Save", R.drawable.ic_save, false, this::save); dismissControl("Discard capture");
             }
             case FINISHED -> { control("Save", R.drawable.ic_save, true, this::save); dismissControl("Discard capture"); }
