@@ -23,6 +23,21 @@ public class ViewportTest {
         var after = at(Map.of(first, 150, second, 150));
         assertEquals(Viewport.Missing.INSTANCE, before.childDistance(after));
     }
+    @Test public void roundingOnePixelApartStillAgreesOnTheMoreCommonShift() {
+        var before = at(Map.of(first, 1000, second, 1300, third, 1600, fourth, 1900));
+        var after = at(Map.of(first, 235, second, 535, third, 834, fourth, 1135));
+        assertEquals(new Viewport.Distance(765), before.childDistance(after));
+    }
+    @Test public void twoPositionsOnePixelApartAreEnough() {
+        var before = at(Map.of(first, 1000, second, 1300));
+        var after = at(Map.of(first, 235, second, 534));
+        assertEquals(new Viewport.Distance(765), before.childDistance(after));
+    }
+    @Test public void shiftsSpreadOverTwoPixelsConflict() {
+        var before = at(Map.of(first, 1000, second, 1300, third, 1600));
+        var after = at(Map.of(first, 235, second, 534, third, 833));
+        assertEquals(Viewport.Conflict.INSTANCE, before.childDistance(after));
+    }
     @Test public void incompatibleGroupsHaveNoSingleDisplacement() {
         var before = at(Map.of(first, 100, second, 200, third, 450, fourth, 670));
         var after = at(Map.of(first, 80, second, 180, third, 340, fourth, 560));

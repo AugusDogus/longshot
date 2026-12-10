@@ -55,11 +55,17 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
             int shift = child.getValue() - newTop;
             if (shift > 0) positions.computeIfAbsent(shift, unused -> new HashSet<>()).add(newTop);
         }
+        // At a fractional display scale, Chrome rounds each child's screen position on its own,
+        // so children that moved together can report shifts one pixel apart.
         Integer distance = null;
-        for (var candidate : positions.entrySet()) {
-            if (candidate.getValue().size() < 2) continue;
-            if (distance != null) return Conflict.INSTANCE;
-            distance = candidate.getKey();
+        for (int shift : positions.keySet()) {
+            if (positions.containsKey(shift - 1)) continue;
+            Set<Integer> seen = new HashSet<>(positions.get(shift));
+            Set<Integer> above = positions.get(shift + 1);
+            if (above != null) seen.addAll(above);
+            if (seen.size() < 2) continue;
+            if (distance != null || (above != null && positions.containsKey(shift + 2))) return Conflict.INSTANCE;
+            distance = above != null && above.size() > positions.get(shift).size() ? shift + 1 : shift;
         }
         return distance == null ? Missing.INSTANCE : new Distance(distance);
     }

@@ -32,7 +32,7 @@ public final class CaptureService extends AccessibilityService {
     private Viewport previous;
     private ScrollMotion motion;
     private static final int QUIET_MS = 100;
-    private long lastScroll;
+    private long lastScroll, framed;
     private File directory;
     private int generation, count;
     private boolean continuous;
@@ -51,6 +51,8 @@ public final class CaptureService extends AccessibilityService {
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if ((stage != Stage.READY && stage != Stage.SCROLLING && stage != Stage.READING) || target == null || motion == null || e.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED ||
                 e.getWindowId() != target.id() || target.node() == null || !target.node().equals(e.getSource())) return;
+        // Shortly after a frame, an offset with no delta is a late report of where that frame was.
+        if (stage == Stage.READY && e.getScrollDeltaY() == -1 && SystemClock.uptimeMillis() - framed < 1500 && motion.rebase(e.getScrollY(), e.getMaxScrollY())) return;
         motion.record(e.getScrollDeltaX(), e.getScrollDeltaY(), e.getScrollY(), e.getMaxScrollY());
         lastScroll = SystemClock.uptimeMillis();
     }
@@ -127,6 +129,8 @@ public final class CaptureService extends AccessibilityService {
         text.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         bar.addView(text);
     }
+    // More's touch listener only watches for the lift and returns false, so the button still clicks.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private void show(Stage s) {
         stage = s;
         bar.removeAllViews();
@@ -134,7 +138,16 @@ public final class CaptureService extends AccessibilityService {
             case ARMED -> { control("Capture", R.drawable.ic_capture, true, this::first); dismissControl("Close"); }
             case READY -> {
                 Button more = control("More", R.drawable.ic_more, true, this::step);
-                more.setOnLongClickListener(v -> { continuous = true; step(); return true; });
+                // Android drops an injected swipe while a finger is still on the screen, so a held
+                // More starts scrolling when it is released. TalkBack's long press has no finger down.
+                boolean[] touching = { false };
+                more.setOnTouchListener((v, event) -> {
+                    int action = event.getActionMasked();
+                    touching[0] = action == MotionEvent.ACTION_DOWN || (touching[0] && action == MotionEvent.ACTION_MOVE);
+                    if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && continuous) ui.post(this::step);
+                    return false;
+                });
+                more.setOnLongClickListener(v -> { continuous = true; if (!touching[0]) step(); return true; });
                 control("Save", R.drawable.ic_save, false, this::save); dismissControl("Discard capture");
             }
             case FINISHED -> { control("Save", R.drawable.ic_save, true, this::save); dismissControl("Discard capture"); }
@@ -176,7 +189,7 @@ public final class CaptureService extends AccessibilityService {
     }
     private void first(AccessibilityWindowInfo w) {
         target = Target.select(w);
-        motion = new ScrollMotion();
+        motion = new ScrollMotion(getResources().getDisplayMetrics().density);
         previous = null;
         lastScroll = 0;
         if (target.window().isEmpty()) { message("This app has no visible window."); return; }
@@ -196,9 +209,15 @@ public final class CaptureService extends AccessibilityService {
         show(Stage.SCROLLING);
         if (previous == null) { finishStep("This app didn’t expose a scroll area. Save the current screenshot."); return; }
         Rect r = previous.bounds();
+        float x = r.exactCenterX(), start = r.top + r.height() * 0.71f;
+        // Stop at the end of a reported range. Dragging past it can close an overlay, such as
+        // Google's AI Mode pane, and move the page under the next frame.
+        Integer remaining = motion.remaining();
+        float end = remaining == null ? r.top + r.height() * 0.33f :
+                Math.max(r.top + r.height() * 0.33f, start - remaining - ViewConfiguration.get(this).getScaledTouchSlop());
         Path path = new Path();
-        path.moveTo(r.exactCenterX(), r.top + r.height() * 0.71f);
-        path.lineTo(r.exactCenterX(), r.top + r.height() * 0.33f);
+        path.moveTo(x, start);
+        path.lineTo(x, end);
         // Hold the endpoint briefly to release with zero velocity and leave a reliable overlap.
         GestureDescription.StrokeDescription swipe = new GestureDescription.StrokeDescription(path, 0, 320, true);
         int token = generation;
@@ -211,7 +230,10 @@ public final class CaptureService extends AccessibilityService {
             @Override public void onCompleted(GestureDescription gesture) {
                 if (token != generation) return;
                 show(Stage.READING);
-                Path hold = new Path(); hold.moveTo(r.exactCenterX(), r.top + r.height() * 0.33f);
+                // A stationary pointer injects no moves. ScrollView, which React Native lists use,
+                // reads its fling velocity before it records the lift, so it would fling at the
+                // swipe's speed. Creeping one pixel keeps the latest samples near zero velocity.
+                Path hold = new Path(); hold.moveTo(x, end); hold.lineTo(x, end - 1);
                 GestureDescription release = new GestureDescription.Builder().addStroke(swipe.continueStroke(hold, 0, 120, false)).build();
                 if (!dispatchGesture(release, new GestureResultCallback() {
                     @Override public void onCompleted(GestureDescription g) { ui.postDelayed(() -> shoot(token, 0, 0), 32); }
@@ -239,6 +261,15 @@ public final class CaptureService extends AccessibilityService {
             ui.postDelayed(() -> shoot(token, retry, settle + 1), 180);
             return;
         }
+        if (previous != null && current != null && settle < 6) {
+            Viewport.Evidence shift = previous.childDistance(current);
+            // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
+            // While children agree on a shift that the offsets contradict, give them time to catch up.
+            if (shift instanceof Viewport.Distance && motion.distance(shift, previous.bounds().top != current.bounds().top) == null) {
+                ui.postDelayed(() -> shoot(token, retry, settle + 1), 200);
+                return;
+            }
+        }
         boolean canScroll = current != null && !motion.atReportedBottom() &&
                 Target.verticalScroll(target.node()) == Target.VerticalScroll.MORE;
         takeScreenshotOfWindow(target.id(), getMainExecutor(), new TakeScreenshotCallback() {
@@ -265,7 +296,7 @@ public final class CaptureService extends AccessibilityService {
                 Viewport.Evidence fromChildren = previous == null || current == null ? Viewport.Missing.INSTANCE : previous.childDistance(current);
                 boolean movedOrigin = previous != null && current != null && previous.bounds().top != current.bounds().top;
                 Integer distance = motion.distance(fromChildren, movedOrigin);
-                motion.checkpoint();
+                motion.checkpoint(distance);
                 Frames session = frames;
                 Target area = target;
                 worker.execute(() -> {
@@ -287,6 +318,7 @@ public final class CaptureService extends AccessibilityService {
                         if (token != generation) return;
                         if (result != Frames.Result.ADDED) { finishStep(result.message); return; }
                         previous = current;
+                        framed = SystemClock.uptimeMillis();
                         count++;
                         if (!offerMore) continuous = false;
                         show(offerMore ? Stage.READY : Stage.FINISHED);
