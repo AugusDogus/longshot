@@ -189,7 +189,7 @@ public final class CaptureService extends AccessibilityService {
     }
     private void first(AccessibilityWindowInfo w) {
         target = Target.select(w);
-        motion = new ScrollMotion();
+        motion = new ScrollMotion(getResources().getDisplayMetrics().density);
         previous = null;
         lastScroll = 0;
         if (target.window().isEmpty()) { message("This app has no visible window."); return; }

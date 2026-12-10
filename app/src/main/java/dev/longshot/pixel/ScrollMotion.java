@@ -7,7 +7,16 @@ final class ScrollMotion {
     private Integer startOffset, endOffset, captured;
     private boolean atReportedBottom;
     private int reportedY = -1, reportedMax;
+    /**
+     * Chrome reports a WebView's offset in whole CSS pixels, so at a fractional density it can be
+     * up to one CSS pixel from the on-screen shift of its children.
+     */
+    private final int slack;
     int revision;
+
+    ScrollMotion() { this(1); }
+
+    ScrollMotion(float density) { slack = Math.max(1, (int) Math.ceil(density)); }
 
     void record(int dx, int dy, int y, int maxY) {
         revision++;
@@ -38,14 +47,14 @@ final class ScrollMotion {
         if (startOffset != null && endOffset != null && !startOffset.equals(endOffset)) {
             long absolute = (long) endOffset - startOffset;
             if (measured != null && measured != absolute &&
-                    (children == null || Math.abs(children.longValue() - absolute) > 1)) return null;
+                    (children == null || Math.abs(children.longValue() - absolute) > slack)) return null;
             measured = absolute;
         }
         if (measured == null) return children;
         if (measured < 0 || measured > Integer.MAX_VALUE) return null;
         if (children != null) {
-            // Chrome can round its scroll offset and on-screen child positions one pixel apart.
-            return Math.abs(children.longValue() - measured) <= 1 ? children : null;
+            // Chrome rounds its scroll offset and on-screen child positions separately.
+            return Math.abs(children.longValue() - measured) <= slack ? children : null;
         }
         return measured.intValue();
     }
@@ -56,7 +65,7 @@ final class ScrollMotion {
      * offset when one is known, so a scroll by hand still counts as motion.
      */
     boolean rebase(int y, int maxY) {
-        if (received || y < 0 || (captured != null && Math.abs(captured - y) > 1)) return false;
+        if (received || y < 0 || (captured != null && Math.abs(captured - y) > slack)) return false;
         startOffset = y;
         captured = y;
         report(y, maxY);

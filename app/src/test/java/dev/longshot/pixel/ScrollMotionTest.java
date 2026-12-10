@@ -53,6 +53,15 @@ public class ScrollMotionTest {
         assertEquals(Integer.valueOf(662), s.distance(new Viewport.Distance(662), false));
         assertNull(s.distance(new Viewport.Distance(659), false));
     }
+    @Test public void fractionalDensityAllowsOneCssPixelBetweenOffsetAndChildren() {
+        ScrollMotion s = new ScrollMotion(2.225f);
+        s.record(-1, -1, 4768, 0);
+        s.checkpoint();
+        s.record(-1, -1, 5536, 0);
+        assertEquals(Integer.valueOf(770), s.distance(new Viewport.Distance(770), false));
+        assertEquals(Integer.valueOf(771), s.distance(new Viewport.Distance(771), false));
+        assertNull(s.distance(new Viewport.Distance(772), false));
+    }
     @Test public void lateChromeOffsetLocatesTheFrameBeforeTheNextSwipe() {
         ScrollMotion s = new ScrollMotion();
         s.record(-1, -1, 43, 2424);
