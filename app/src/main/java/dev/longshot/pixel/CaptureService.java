@@ -32,7 +32,8 @@ public final class CaptureService extends AccessibilityService {
     private Viewport previous;
     private ScrollMotion motion;
     private static final int QUIET_MS = 100;
-    private long lastScroll, framed;
+    private static final int OVERSCROLL_SETTLE_MS = 450;
+    private long lastScroll, framed, overscrollDeadline;
     private File directory;
     private int generation, count;
     private boolean continuous;
@@ -223,6 +224,7 @@ public final class CaptureService extends AccessibilityService {
         motion = new ScrollMotion(getResources().getDisplayMetrics().density);
         previous = null;
         lastScroll = 0;
+        overscrollDeadline = 0;
         if (target.window().isEmpty()) {
             String why = "This app has no visible window.";
             if (BuildConfig.DEBUG && trace != null) trace.stop("empty_window", why);
@@ -278,7 +280,9 @@ public final class CaptureService extends AccessibilityService {
                 GestureDescription release = new GestureDescription.Builder().addStroke(swipe.continueStroke(hold, 0, 120, false)).build();
                 if (!dispatchGesture(release, new GestureResultCallback() {
                     @Override public void onCompleted(GestureDescription g) {
-                        if (BuildConfig.DEBUG && token == generation && trace != null) trace.waitFor("after_swipe", 32, 0, 0);
+                        if (token != generation) return;
+                        overscrollDeadline = overscrollSettleDeadline(remaining, SystemClock.uptimeMillis());
+                        if (BuildConfig.DEBUG && trace != null) trace.waitFor("after_swipe", 32, 0, 0);
                         ui.postDelayed(() -> shoot(token, 0, 0), 32);
                     }
                     @Override public void onCancelled(GestureDescription g) { failed.onCancelled(g); }
@@ -323,6 +327,12 @@ public final class CaptureService extends AccessibilityService {
         }
         boolean canScroll = current != null && !motion.atReportedBottom() &&
                 Target.verticalScroll(target.node()) == Target.VerticalScroll.MORE;
+        long stretchDelay = overscrollSettleDelay(current != null && !canScroll,
+                overscrollDeadline, SystemClock.uptimeMillis());
+        if (stretchDelay > 0) {
+            ui.postDelayed(() -> shoot(token, retry, settle), stretchDelay);
+            return;
+        }
         takeScreenshotOfWindow(target.id(), getMainExecutor(), new TakeScreenshotCallback() {
             @Override public void onFailure(int reason) {
                 if (token != generation) return;
@@ -402,6 +412,16 @@ public final class CaptureService extends AccessibilityService {
             }
         });
     }
+    static long overscrollSettleDeadline(Integer remainingBeforeSwipe, long releasedAt) {
+        // A swipe without a reported range can pull past the end. Android's EdgeEffect spring
+        // begins relaxing at lift, after the last scroll event, and child bounds omit the stretch.
+        return remainingBeforeSwipe == null ? releasedAt + OVERSCROLL_SETTLE_MS : 0;
+    }
+
+    static long overscrollSettleDelay(boolean reachedEnd, long deadline, long now) {
+        return reachedEnd ? Math.max(0, deadline - now) : 0;
+    }
+
     private void retryAfterMotion(int token, int retry, int settle) {
         if (settle >= 8) { finishStep("unsettled", "The page kept moving during capture. Try again once it settles."); return; }
         long remaining = QUIET_MS - (SystemClock.uptimeMillis() - lastScroll);
