@@ -3,14 +3,17 @@ package dev.longshot.pixel;
 import android.graphics.PointF;
 import android.graphics.Rect;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.*;
 import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -47,6 +50,7 @@ public class TargetTest {
         var list = new Target.Area(scrollable(ACTION_SCROLL_FORWARD), new Rect(0, 688, 1344, 2920), wrapper);
         var widget = new Target.Area(scrollable(), new Rect(100, 900, 500, 1700), list);
         assertSame(list, Target.contentArea(List.of(wrapper, list, widget)));
+        assertEquals(new Rect(100, 900, 500, 1700), widget.bounds());
         var smallPane = new Target.Area(scrollable(), widget.bounds(), wrapper);
         assertSame(wrapper, Target.contentArea(List.of(wrapper, smallPane)));
     }
@@ -57,7 +61,110 @@ public class TargetTest {
         assertTrue(canContinue(node));
     }
 
+    private static Target select(AccessibilityNodeInfo root, Rect window) {
+        return Target.select(FakeTree.window(12, window, root));
+    }
+
+    @Test public void selectsTheListInsideASplitScreenWindowBelowTheScreenOrigin() {
+        Rect window = new Rect(0, 1300, 1080, 2400);
+        var root = FakeTree.node(window);
+        var list = FakeTree.child(root, FakeTree.node(window, ACTION_SCROLL_FORWARD, ACTION_SCROLL_BACKWARD));
+        Target target = select(root, window);
+        assertEquals(12, target.id());
+        assertEquals(window, target.window());
+        assertEquals(list, target.node());
+    }
+
+    @Test public void selectsAListThatOnlyScrollsForwardInsideADialogAwayFromTheScreenOrigin() {
+        Rect window = new Rect(140, 700, 940, 1700);
+        var root = FakeTree.node(window);
+        FakeTree.child(root, FakeTree.label("Choose an account", new Rect(160, 720, 920, 800)));
+        var list = FakeTree.child(root, FakeTree.node(new Rect(160, 900, 920, 1500), ACTION_SCROLL_FORWARD));
+        assertEquals(list, select(root, window).node());
+    }
+
+    @Test public void requiresAQuarterOfTheWindowToBeInsideIt() {
+        Rect window = new Rect(0, 0, 1080, 1100);
+        var root = FakeTree.node(window);
+        // Split screen: the app is on top and its list continues under the divider.
+        var under = FakeTree.child(root, FakeTree.node(new Rect(0, 900, 1080, 2400), ACTION_SCROLL_DOWN));
+        assertNull(select(root, window).node());
+        under.setBoundsInScreen(new Rect(0, 800, 1080, 2400));
+        assertEquals(under, select(root, window).node());
+        under.setBoundsInScreen(new Rect(0, 1200, 1080, 2400));
+        assertNull(select(root, window).node());
+    }
+
+    @Test public void ignoresInvisibleScrollAreas() {
+        Rect window = new Rect(0, 0, 1080, 2400);
+        var root = FakeTree.node(window);
+        var list = FakeTree.child(root, FakeTree.node(window, ACTION_SCROLL_DOWN));
+        list.setVisibleToUser(false);
+        assertNull(select(root, window).node());
+    }
+
+    @Test public void keepsTheLargerOfTwoSideBySidePanesInLandscape() {
+        Rect window = new Rect(0, 0, 2400, 1080);
+        var root = FakeTree.node(window);
+        var list = FakeTree.child(root, FakeTree.node(new Rect(0, 0, 1200, 1080), ACTION_SCROLL_DOWN));
+        var detail = FakeTree.child(root, FakeTree.node(new Rect(1200, 0, 2400, 1000), ACTION_SCROLL_DOWN));
+        assertEquals(list, select(root, window).node());
+        list.setBoundsInScreen(new Rect(0, 80, 1200, 1000));
+        assertEquals(detail, select(root, window).node());
+    }
+
+    @Test public void selectsTheVerticalListInsideAPagerThatOnlyExposesForwardAndBackward() {
+        Rect window = new Rect(0, 0, 1080, 2400);
+        var pager = FakeTree.node(window, ACTION_SCROLL_FORWARD, ACTION_SCROLL_BACKWARD);
+        var list = FakeTree.child(pager, FakeTree.node(new Rect(0, 200, 1080, 2300), ACTION_SCROLL_DOWN));
+        assertEquals(list, select(pager, window).node());
+    }
+
+    @Test public void ignoresAHorizontalOnlyScrollerNextToAVerticalList() {
+        Rect window = new Rect(0, 0, 1080, 2400);
+        var root = FakeTree.node(window);
+        var carousel = FakeTree.child(root, FakeTree.node(new Rect(0, 0, 1080, 900), ACTION_SCROLL_LEFT, ACTION_SCROLL_RIGHT, ACTION_SCROLL_FORWARD));
+        var list = FakeTree.child(root, FakeTree.node(new Rect(0, 900, 1080, 2300), ACTION_SCROLL_DOWN));
+        assertEquals(list, select(root, window).node());
+        list.setVisibleToUser(false);
+        assertNull(select(root, window).node());
+    }
+
+    @Test public void followsNestedScrollAreasToTheInnermostList() {
+        var outer = new Target.Area(scrollable(ACTION_SCROLL_BACKWARD), new Rect(0, 100, 1344, 2920), null);
+        var middle = new Target.Area(scrollable(ACTION_SCROLL_FORWARD), new Rect(0, 400, 1344, 2920), outer);
+        var inner = new Target.Area(scrollable(ACTION_SCROLL_DOWN), new Rect(0, 800, 1344, 2920), middle);
+        assertSame(inner, Target.contentArea(List.of(outer, middle, inner)));
+        // A long list beside a shorter one is not the content of the shorter one.
+        var beside = new Target.Area(scrollable(ACTION_SCROLL_DOWN), new Rect(700, 1200, 1344, 2920), outer);
+        assertSame(outer, Target.contentArea(List.of(outer, beside)));
+    }
+
+    @Test public void foregroundIsTheFocusedApplicationWindow() {
+        var controller = Robolectric.buildService(CaptureService.class);
+        var service = controller.create().get();
+        try {
+            var top = FakeTree.node(new Rect(0, 0, 1080, 1100));
+            var bottom = FakeTree.node(new Rect(0, 1300, 1080, 2400));
+            Rect bounds = new Rect(0, 0, 1080, 2400);
+            var upper = FakeTree.window(4, new Rect(0, 0, 1080, 1100), top);
+            var lower = FakeTree.window(5, new Rect(0, 1300, 1080, 2400), bottom);
+            assertNull(Target.foreground(service));
+            shadowOf(service).setWindows(List.of(upper, lower));
+            assertNull(Target.foreground(service));
+            shadowOf(lower).setFocused(true);
+            assertSame(lower, Target.foreground(service));
+            shadowOf(lower).setFocused(false);
+            var video = FakeTree.window(6, bounds, FakeTree.node(bounds));
+            shadowOf(video).setType(AccessibilityWindowInfo.TYPE_SYSTEM);
+            shadowOf(video).setFocused(true);
+            shadowOf(service).setWindows(List.of(upper, lower, video));
+            assertNull(Target.foreground(service));
+        } finally { controller.destroy(); }
+    }
+
     @Test public void prefersAListDrawnOverAnotherInTheSameWindow() {
+        // A bottom sheet in the activity's window covers the lower half of a page list.
         Rect window = new Rect(0, 0, 1080, 2400);
         var root = FakeTree.node(window);
         FakeTree.child(root, FakeTree.node(window, ACTION_SCROLL_FORWARD, ACTION_SCROLL_BACKWARD));

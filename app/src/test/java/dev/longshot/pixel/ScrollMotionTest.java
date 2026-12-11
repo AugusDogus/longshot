@@ -232,4 +232,95 @@ public class ScrollMotionTest {
         s.confirmDistance(299);
         assertEquals(ScrollMotion.Estimate.exact(40), s.distance(Viewport.Missing.INSTANCE, false));
     }
+
+    @Test public void reversedListsNeverProduceAForwardDistance() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 2000, 2000);
+        s.checkpoint(); s.record(0, -300, 1700, 2000);
+        assertNull(s.distance(Viewport.Missing.INSTANCE, false));
+        s.checkpoint(); s.record(-1, -1, 1700, 2000);
+        assertNull(s.distance(Viewport.Missing.INSTANCE, false));
+        s.checkpoint(); s.record(0, -300, 1700, 2000);
+        assertNull(s.distance(children(300), false));
+        s.checkpoint(); s.record(0, 200, 1900, 2000);
+        assertEquals(ScrollMotion.Estimate.exact(200), s.distance(Viewport.Missing.INSTANCE, false));
+    }
+    @Test public void deltasAndOffsetsThatBothArriveMustAgree() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 0, 3000);
+        s.checkpoint(); s.record(0, 120, 120, 3000); s.record(0, 80, 200, 3000);
+        assertEquals(ScrollMotion.Estimate.exact(200), s.distance(Viewport.Missing.INSTANCE, false));
+        ScrollMotion apart = atOffset(0, 3000);
+        apart.record(0, 150, 200, 3000);
+        assertNull(apart.distance(Viewport.Missing.INSTANCE, false));
+        assertEquals(ScrollMotion.Estimate.between(200, 201), apart.distance(children(201), false));
+        assertNull(apart.distance(children(150), false));
+    }
+    /** A motion whose last frame was taken at {@code y}, as after a measured step. */
+    private static ScrollMotion atOffset(int y, int maxY) {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, y, maxY);
+        s.checkpoint(); s.record(-1, -1, y, maxY);
+        s.checkpoint(0);
+        return s;
+    }
+    @Test public void oneEventWithoutADeltaLeavesTheOffsetsToMeasure() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 0, 3000);
+        s.checkpoint(); s.record(0, 100, 100, 3000); s.record(-1, -1, 200, 3000);
+        assertEquals(ScrollMotion.Estimate.exact(200), s.distance(Viewport.Missing.INSTANCE, false));
+    }
+    @Test public void offsetResetToZeroMidCaptureIsNotReadAsScrolling() {
+        ScrollMotion s = atOffset(5000, 9000);
+        assertFalse(s.rebase(0, 9000));
+        s.record(-1, -1, 0, 9000);
+        assertNull(s.distance(Viewport.Missing.INSTANCE, false));
+        // The same reset, when the view also reports a delta for it.
+        ScrollMotion deltas = atOffset(5000, 9000);
+        deltas.record(0, 0, 0, 9000); deltas.record(0, 100, 100, 9000);
+        assertNull(deltas.distance(Viewport.Missing.INSTANCE, false));
+        assertNull(deltas.distance(children(100), false));
+    }
+    @Test public void aGrowingRangeEndsTheReportedBottomUntilMoreContentLoads() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 2000, 2000);
+        assertTrue(s.atReportedBottom());
+        assertEquals(Integer.valueOf(0), s.remaining());
+        s.record(-1, -1, 2000, 5000);
+        assertFalse(s.atReportedBottom());
+        assertEquals(Integer.valueOf(3000), s.remaining());
+    }
+    @Test public void aShrinkingRangeNeverLeavesANegativeDistanceToScroll() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 1500, 2000);
+        assertEquals(Integer.valueOf(500), s.remaining());
+        s.record(-1, -1, 1200, 1200);
+        assertEquals(Integer.valueOf(0), s.remaining());
+        assertTrue(s.atReportedBottom());
+    }
+    @Test public void oneCssPixelOfRoundingIsAllowedAtEveryDisplaySize() {
+        float[] densities = {1f, 2.225f, 2.625f, 3.5f};
+        int[] allowed = {1, 3, 3, 4};
+        for (int i = 0; i < densities.length; i++) {
+            String size = "density " + densities[i];
+            ScrollMotion s = new ScrollMotion(densities[i]);
+            s.record(-1, -1, 4768, 0);
+            s.checkpoint();
+            s.record(-1, -1, 4768 + 768, 0);
+            assertEquals(size, ScrollMotion.Estimate.between(768, 768 + allowed[i]), s.distance(children(768 + allowed[i]), false));
+            assertNull(size, s.distance(children(768 + allowed[i] + 1), false));
+            s.checkpoint(768 + allowed[i]);
+            assertTrue(size, s.rebase(4768 + 768, 0));
+            assertFalse(size, s.rebase(4768 + 768 + allowed[i] + 1, 0));
+        }
+    }
+    @Test public void childrenThatMoveWhileTheOffsetStaysStillStopTheCapture() {
+        ScrollMotion s = new ScrollMotion();
+        s.record(-1, -1, 800, 2000);
+        s.checkpoint(); s.record(0, 0, 800, 2000); s.record(0, 0, 800, 2000);
+        assertNull(s.distance(children(120), false));
+        // With no scroll event at all, the children alone give the shift on screen.
+        ScrollMotion quiet = new ScrollMotion();
+        assertEquals(ScrollMotion.Estimate.exact(120), quiet.distance(children(120), false));
+    }
 }

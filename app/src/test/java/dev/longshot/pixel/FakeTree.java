@@ -21,6 +21,12 @@ final class FakeTree {
         return node;
     }
 
+    static AccessibilityNodeInfo label(String text, Rect bounds) {
+        AccessibilityNodeInfo node = node(bounds);
+        node.setText(text);
+        return node;
+    }
+
     static AccessibilityNodeInfo child(AccessibilityNodeInfo parent, AccessibilityNodeInfo node) {
         shadowOf(parent).addChild(node);
         return node;
