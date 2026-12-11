@@ -1,6 +1,7 @@
 plugins { id 'com.android.application' version '8.12.0' }
 android {
     namespace 'dev.longshot.pixel'
+    buildFeatures { buildConfig = true }
     compileSdk 35
     defaultConfig {
         applicationId 'dev.longshot.pixel'

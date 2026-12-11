@@ -41,6 +41,10 @@ public final class CaptureShortcutActivity extends Activity {
             Toast.makeText(this, "Open Longshot and check its accessibility connection.", Toast.LENGTH_LONG).show();
             return;
         }
+        if (BuildConfig.DEBUG && getIntent().getBooleanExtra("arm_only", false)) {
+            service.arm();
+            return;
+        }
         service.captureFromShortcut();
     }
 }

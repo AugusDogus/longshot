@@ -36,6 +36,7 @@ public final class CaptureService extends AccessibilityService {
     private File directory;
     private int generation, count;
     private boolean continuous;
+    private DebugTrace trace;
 
     @Override protected void onServiceConnected() {
         windows = getSystemService(WindowManager.class);
@@ -50,13 +51,24 @@ public final class CaptureService extends AccessibilityService {
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if ((stage != Stage.READY && stage != Stage.SCROLLING && stage != Stage.READING) || target == null || motion == null || e.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-                e.getWindowId() != target.id() || target.node() == null || !target.node().equals(e.getSource())) return;
+                e.getWindowId() != target.id() || target.node() == null || !target.node().equals(e.getSource())) {
+            if (BuildConfig.DEBUG && trace != null && e.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+                trace.scroll(e, "ignored");
+            return;
+        }
         // Shortly after a frame, an offset with no delta is a late report of where that frame was.
-        if (stage == Stage.READY && e.getScrollDeltaY() == -1 && SystemClock.uptimeMillis() - framed < 1500 && motion.rebase(e.getScrollY(), e.getMaxScrollY())) return;
+        if (stage == Stage.READY && e.getScrollDeltaY() == -1 && SystemClock.uptimeMillis() - framed < 1500 && motion.rebase(e.getScrollY(), e.getMaxScrollY())) {
+            if (BuildConfig.DEBUG && trace != null) trace.scroll(e, "rebase");
+            return;
+        }
+        if (BuildConfig.DEBUG && trace != null) trace.scroll(e, "recorded");
         motion.record(e.getScrollDeltaX(), e.getScrollDeltaY(), e.getScrollY(), e.getMaxScrollY());
         lastScroll = SystemClock.uptimeMillis();
     }
-    @Override public void onInterrupt() { continuous = false; }
+    @Override public void onInterrupt() {
+        if (BuildConfig.DEBUG && trace != null) trace.event("service_interrupted");
+        continuous = false;
+    }
     void arm() {
         if (stage == Stage.SAVED) dismiss();
         if (stage != Stage.OFF) return;
@@ -74,6 +86,7 @@ public final class CaptureService extends AccessibilityService {
         p.gravity = Gravity.BOTTOM | Gravity.END;
         p.x = dp(8); p.y = dp(24);
         windows.addView(bar, p);
+        if (BuildConfig.DEBUG) DebugTrace.watchControls(bar, () -> stage.name());
         show(Stage.ARMED);
     }
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -153,7 +166,11 @@ public final class CaptureService extends AccessibilityService {
             case FINISHED -> { control("Save", R.drawable.ic_save, true, this::save); dismissControl("Discard capture"); }
             case READING, SCROLLING -> {
                 progress(s == Stage.SCROLLING ? "Scrolling…" : "Capturing…");
-                if (continuous) control("Stop", 0, false, () -> { continuous = false; show(stage); });
+                if (continuous) control("Stop", 0, false, () -> {
+                    if (BuildConfig.DEBUG && trace != null) trace.event("continuous_stop_requested");
+                    continuous = false;
+                    show(stage);
+                });
             }
             case SAVING -> progress("Saving…");
             case OFF, SAVED -> {}
@@ -168,6 +185,7 @@ public final class CaptureService extends AccessibilityService {
     private void awaitPage(int token, long deadline) {
         if (token != generation || stage != Stage.ARMED) return;
         if (getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) {
+            if (BuildConfig.DEBUG) traceFailedStart("locked", "Unlock your phone to capture a page.");
             dismiss();
             message("Unlock your phone to capture a page.");
             return;
@@ -178,21 +196,39 @@ public final class CaptureService extends AccessibilityService {
         } else if (SystemClock.uptimeMillis() < deadline) {
             ui.postDelayed(() -> awaitPage(token, deadline), 80);
         } else {
+            if (BuildConfig.DEBUG) traceFailedStart("no_window", "Open the page you want, then tap Capture.");
             message("Open the page you want, then tap Capture.");
         }
     }
 
     private void first() {
         AccessibilityWindowInfo w = Target.foreground(this);
-        if (w == null) { message("Open the app or page you want to capture first."); return; }
+        if (w == null) {
+            String why = "Open the app or page you want to capture first.";
+            if (BuildConfig.DEBUG) traceFailedStart("no_window", why);
+            message(why);
+            return;
+        }
         first(w);
     }
+    private void traceFailedStart(String reason, String why) {
+        trace = DebugTrace.start(getExternalFilesDir("trace"), worker);
+        if (trace != null) trace.stop(reason, why);
+    }
     private void first(AccessibilityWindowInfo w) {
+        if (BuildConfig.DEBUG) trace = DebugTrace.start(getExternalFilesDir("trace"), worker);
         target = Target.select(w);
+        if (BuildConfig.DEBUG && trace != null)
+            trace.event("window", "id", target.id(), "bounds", DebugTrace.bounds(target.window()));
         motion = new ScrollMotion(getResources().getDisplayMetrics().density);
         previous = null;
         lastScroll = 0;
-        if (target.window().isEmpty()) { message("This app has no visible window."); return; }
+        if (target.window().isEmpty()) {
+            String why = "This app has no visible window.";
+            if (BuildConfig.DEBUG && trace != null) trace.stop("empty_window", why);
+            message(why);
+            return;
+        }
         show(Stage.READING);
         shoot(generation, 0, 0);
     }
@@ -205,9 +241,10 @@ public final class CaptureService extends AccessibilityService {
     }
     private void step() {
         if (stage != Stage.READY) return;
-        if (matchingWindow() == null) { finishStep("The app window changed. Save the captured portion."); return; }
+        if (BuildConfig.DEBUG && trace != null) trace.begin(count);
+        if (matchingWindow() == null) { finishStep("window_changed", "The app window changed. Save the captured portion."); return; }
         show(Stage.SCROLLING);
-        if (previous == null) { finishStep("This app didn’t expose a scroll area. Save the current screenshot."); return; }
+        if (previous == null) { finishStep("no_scroll_area", "This app didn’t expose a scroll area. Save the current screenshot."); return; }
         Rect r = previous.bounds();
         float x = r.exactCenterX(), start = r.top + r.height() * 0.71f;
         // Stop at the end of a reported range. Dragging past it can close an overlay, such as
@@ -215,6 +252,10 @@ public final class CaptureService extends AccessibilityService {
         Integer remaining = motion.remaining();
         float end = remaining == null ? r.top + r.height() * 0.33f :
                 Math.max(r.top + r.height() * 0.33f, start - remaining - ViewConfiguration.get(this).getScaledTouchSlop());
+        if (BuildConfig.DEBUG && trace != null)
+            trace.event("swipe", "window", DebugTrace.bounds(target.window()), "target", DebugTrace.bounds(r),
+                    "x", x, "startY", start, "endY", end, "length", start - end,
+                    "holdEndY", end - 1, "swipeMs", 320, "holdMs", 120, "remaining", remaining);
         Path path = new Path();
         path.moveTo(x, start);
         path.lineTo(x, end);
@@ -223,7 +264,7 @@ public final class CaptureService extends AccessibilityService {
         int token = generation;
         GestureResultCallback failed = new GestureResultCallback() {
             @Override public void onCancelled(GestureDescription gesture) {
-                if (token == generation) finishStep("The swipe was interrupted. Save the captured portion.");
+                if (token == generation) finishStep("swipe_interrupted", "The swipe was interrupted. Save the captured portion.");
             }
         };
         boolean accepted = dispatchGesture(new GestureDescription.Builder().addStroke(swipe).build(), new GestureResultCallback() {
@@ -236,7 +277,10 @@ public final class CaptureService extends AccessibilityService {
                 Path hold = new Path(); hold.moveTo(x, end); hold.lineTo(x, end - 1);
                 GestureDescription release = new GestureDescription.Builder().addStroke(swipe.continueStroke(hold, 0, 120, false)).build();
                 if (!dispatchGesture(release, new GestureResultCallback() {
-                    @Override public void onCompleted(GestureDescription g) { ui.postDelayed(() -> shoot(token, 0, 0), 32); }
+                    @Override public void onCompleted(GestureDescription g) {
+                        if (BuildConfig.DEBUG && token == generation && trace != null) trace.waitFor("after_swipe", 32, 0, 0);
+                        ui.postDelayed(() -> shoot(token, 0, 0), 32);
+                    }
                     @Override public void onCancelled(GestureDescription g) { failed.onCancelled(g); }
                 }, ui)) failed.onCancelled(release);
             }
@@ -247,7 +291,7 @@ public final class CaptureService extends AccessibilityService {
     private void shoot(int token, int retry, int settle) {
         if (token != generation) return;
         AccessibilityWindowInfo window = matchingWindow();
-        if (window == null) { finishStep("The app window changed during capture."); return; }
+        if (window == null) { finishStep("window_changed", "The app window changed during capture."); return; }
         if (SystemClock.uptimeMillis() - lastScroll < QUIET_MS) {
             retryAfterMotion(token, retry, settle);
             return;
@@ -258,6 +302,7 @@ public final class CaptureService extends AccessibilityService {
         if (count == 0 && current == null && settle < 3) {
             // Quick Tap can restore the window before its scrollable accessibility nodes are ready.
             target = new Target(target.id(), target.window(), null);
+            if (BuildConfig.DEBUG && trace != null) trace.waitFor("waiting_for_target", 180, retry, settle);
             ui.postDelayed(() -> shoot(token, retry, settle + 1), 180);
             return;
         }
@@ -266,6 +311,10 @@ public final class CaptureService extends AccessibilityService {
             // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
             // While children agree on a shift that the offsets contradict, give them time to catch up.
             if (shift instanceof Viewport.Distance && motion.distance(shift, previous.bounds().top != current.bounds().top) == null) {
+                if (BuildConfig.DEBUG && trace != null) {
+                    trace.measure(previous, current, shift, previous.bounds().top != current.bounds().top, null);
+                    trace.waitFor("offset_disagrees_with_children", 200, retry, settle);
+                }
                 ui.postDelayed(() -> shoot(token, retry, settle + 1), 200);
                 return;
             }
@@ -276,8 +325,10 @@ public final class CaptureService extends AccessibilityService {
             @Override public void onFailure(int reason) {
                 if (token != generation) return;
                 if (reason == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && retry < 3) {
+                    if (BuildConfig.DEBUG && trace != null) trace.waitFor("screenshot_rate_limit", 450, retry, settle);
                     ui.postDelayed(() -> shoot(token, retry + 1, settle), 450);
-                } else finishStep(reason == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ? "This app protects its window from screenshots."
+                } else finishStep(reason == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ? "secure_window" : "screenshot_error",
+                        reason == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ? "This app protects its window from screenshots."
                         : "Android couldn’t capture this window (error " + reason + ").");
             }
             @Override public void onSuccess(ScreenshotResult shot) {
@@ -285,22 +336,28 @@ public final class CaptureService extends AccessibilityService {
                 if (token != generation) { buffer.close(); return; }
                 if (motion.revision != revision) {
                     buffer.close();
+                    if (BuildConfig.DEBUG && trace != null)
+                        trace.event("screenshot_rejected", "reason", "scroll_revision_changed");
                     retryAfterMotion(token, retry, settle);
                     return;
                 }
                 if (matchingWindow() == null) {
                     buffer.close();
-                    finishStep("The app window changed during capture.");
+                    finishStep("window_changed", "The app window changed during capture.");
                     return;
                 }
                 Viewport.Evidence fromChildren = previous == null || current == null ? Viewport.Missing.INSTANCE : previous.childDistance(current);
                 boolean movedOrigin = previous != null && current != null && previous.bounds().top != current.bounds().top;
                 Integer distance = motion.distance(fromChildren, movedOrigin);
+                DebugTrace debug = BuildConfig.DEBUG ? trace : null;
+                if (debug != null) debug.measure(previous, current, fromChildren, movedOrigin, distance);
+                String rawName = debug == null ? null : debug.nextFrame();
                 motion.checkpoint(distance);
                 Frames session = frames;
                 Target area = target;
                 worker.execute(() -> {
                     Frames.Result result;
+                    boolean written = false;
                     try (buffer) {
                         Bitmap gpu = Bitmap.wrapHardwareBuffer(buffer, shot.getColorSpace());
                         if (gpu == null) throw new IOException("Android returned an unreadable screenshot.");
@@ -308,19 +365,31 @@ public final class CaptureService extends AccessibilityService {
                         try { image = gpu.copy(Bitmap.Config.ARGB_8888, false); }
                         finally { gpu.recycle(); }
                         if (image == null) throw new IOException("There is not enough memory for this frame.");
-                        try { result = session.add(image, area.window(), current == null ? null : current.bounds(), distance, directory); } finally { image.recycle(); }
+                        try {
+                            if (debug != null) written = debug.writeFrame(rawName, image);
+                            result = session.add(image, area.window(), current == null ? null : current.bounds(), distance, directory);
+                        } finally { image.recycle(); }
                     } catch (IOException | RuntimeException e) {
-                        ui.post(() -> { if (token == generation) finishStep("Frame capture failed. " + e.getMessage()); });
+                        boolean rawWritten = written;
+                        ui.post(() -> {
+                            if (token != generation) return;
+                            if (debug != null) debug.frame(rawName, rawWritten, area.window(), current, distance, "ERROR");
+                            finishStep("frame_error", "Frame capture failed. " + e.getMessage());
+                        });
                         return;
                     }
                     boolean offerMore = canScroll && session.hasScrollArea();
+                    boolean rawWritten = written;
                     ui.post(() -> {
                         if (token != generation) return;
-                        if (result != Frames.Result.ADDED) { finishStep(result.message); return; }
+                        if (debug != null) debug.frame(rawName, rawWritten, area.window(), current, distance, result.name());
+                        if (result != Frames.Result.ADDED) { finishStep(result.name(), result.message); return; }
                         previous = current;
                         framed = SystemClock.uptimeMillis();
                         count++;
                         if (!offerMore) continuous = false;
+                        if (debug != null && !offerMore)
+                            debug.stop(current == null || !session.hasScrollArea() ? "no_scroll_area" : "end_of_page", null);
                         show(offerMore ? Stage.READY : Stage.FINISHED);
                         if (continuous) step();
                     });
@@ -329,11 +398,13 @@ public final class CaptureService extends AccessibilityService {
         });
     }
     private void retryAfterMotion(int token, int retry, int settle) {
-        if (settle >= 8) { finishStep("The page kept moving during capture. Try again once it settles."); return; }
+        if (settle >= 8) { finishStep("unsettled", "The page kept moving during capture. Try again once it settles."); return; }
         long remaining = QUIET_MS - (SystemClock.uptimeMillis() - lastScroll);
+        if (BuildConfig.DEBUG && trace != null) trace.waitFor("scroll_in_progress", Math.max(16, remaining), retry, settle);
         ui.postDelayed(() -> shoot(token, retry, settle + 1), Math.max(16, remaining));
     }
-    private void finishStep(String why) {
+    private void finishStep(String reason, String why) {
+        if (BuildConfig.DEBUG && trace != null) trace.stop(reason, why);
         continuous = false;
         if (count == 0 && frames != null) {
             worker.execute(frames::close);
@@ -347,13 +418,26 @@ public final class CaptureService extends AccessibilityService {
         show(Stage.SAVING);
         int token = generation;
         Frames session = frames;
+        DebugTrace debug = BuildConfig.DEBUG ? trace : null;
         worker.execute(() -> {
             try {
                 Uri uri = session.output.save(getContentResolver());
+                var output = debug == null ? null :
+                        DebugTrace.saved(getContentResolver(), uri, session.output.width, session.output.height);
                 session.close();
-                ui.post(() -> { if (token == generation) showSaved(uri); });
+                ui.post(() -> {
+                    if (token != generation) return;
+                    if (debug != null) debug.saved(output);
+                    showSaved(uri);
+                });
             } catch (IOException | RuntimeException e) {
-                ui.post(() -> { if (token == generation) { show(prior); message("Save failed. " + e.getMessage() + " Tap Save to retry."); } });
+                ui.post(() -> {
+                    if (token != generation) return;
+                    show(prior);
+                    String why = "Save failed. " + e.getMessage() + " Tap Save to retry.";
+                    if (debug != null) debug.event("save_error", "message", why);
+                    message(why);
+                });
             }
         });
     }
@@ -397,6 +481,11 @@ public final class CaptureService extends AccessibilityService {
     }
 
     private void dismiss() {
+        if (BuildConfig.DEBUG) {
+            if (trace != null) trace.end("dismissed");
+            trace = null;
+            DebugTrace.controlsOff();
+        }
         generation++;
         continuous = false;
         stage = Stage.OFF;
