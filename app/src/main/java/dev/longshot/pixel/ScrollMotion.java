@@ -4,6 +4,7 @@ package dev.longshot.pixel;
 final class ScrollMotion {
     private long sum;
     private boolean received, complete = true, horizontal, backwardsOffset, reverseDelta, rangeChanged;
+    private boolean otherScroller, parentScrolled, parentHasOffset;
     private Integer startOffset, endOffset, captured, checkpointStart;
     private boolean atReportedBottom;
     private int reportedY = -1, reportedMax;
@@ -41,6 +42,16 @@ final class ScrollMotion {
         report(y, maxY);
     }
 
+    void recordOtherScroller(boolean parent, boolean hasOffset) {
+        revision++;
+        if (parent) {
+            parentScrolled = true;
+            parentHasOffset |= hasOffset;
+        } else otherScroller = true;
+    }
+
+    boolean otherScroller() { return otherScroller; }
+
     boolean atReportedBottom() { return atReportedBottom; }
 
     private void report(int y, int maxY) { reportedY = y; reportedMax = maxY; }
@@ -49,10 +60,13 @@ final class ScrollMotion {
     Integer remaining() { return reportedMax > 0 && reportedY >= 0 ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null; }
 
     Estimate distance(Viewport.Evidence geometry, boolean movedOrigin) {
-        if (horizontal || geometry == Viewport.Conflict.INSTANCE) return null;
+        if (otherScroller || horizontal || geometry == Viewport.Conflict.INSTANCE) return null;
         Viewport.Distance children = geometry instanceof Viewport.Distance d ? d : null;
         // When the viewport itself moves, content offsets and shifts on screen use different origins.
         if (movedOrigin) return children == null ? null : childEstimate(children, false);
+        // The native host can also report a WebView swipe without an offset or range of its own.
+        // Only continue if the selected node supplied a range and its own motion can be resolved.
+        if (parentScrolled && (parentHasOffset || !received || endOffset == null || reportedMax <= 0)) return null;
         Long absolute = null;
         if (startOffset != null && endOffset != null && !startOffset.equals(endOffset)) {
             absolute = (long) endOffset - startOffset;
@@ -128,6 +142,9 @@ final class ScrollMotion {
         backwardsOffset = false;
         reverseDelta = false;
         rangeChanged = false;
+        otherScroller = false;
+        parentScrolled = false;
+        parentHasOffset = false;
     }
 
     // The worker can finish the pixel check after events for the next frame have arrived.

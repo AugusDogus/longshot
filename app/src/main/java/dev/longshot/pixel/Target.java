@@ -1,15 +1,23 @@
 package dev.longshot.pixel;
 
 import android.accessibilityservice.AccessibilityService;
+import android.graphics.PointF;
 import android.graphics.Rect;
+import android.graphics.Region;
+import android.graphics.RegionIterator;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.*;
 
-record Target(int id, Rect window, AccessibilityNodeInfo node) {
+record Target(int id, Rect window, AccessibilityNodeInfo node, List<AccessibilityNodeInfo> ancestors) {
+    private static final int NODE_LIMIT = 600;
+
+    Target(int id, Rect window, AccessibilityNodeInfo node) { this(id, window, node, List.of()); }
+
     enum VerticalScroll { NONE, END, MORE }
 
     static VerticalScroll verticalScroll(AccessibilityNodeInfo node) {
@@ -32,10 +40,18 @@ record Target(int id, Rect window, AccessibilityNodeInfo node) {
         return null;
     }
 
-    record Area(AccessibilityNodeInfo node, Rect bounds, Area parent) {
+    record Area(AccessibilityNodeInfo node, Rect bounds, Area parent, Visit visit) {
+        Area(AccessibilityNodeInfo node, Rect bounds, Area parent) { this(node, bounds, parent, null); }
         long size() { return (long) bounds.width() * bounds.height(); }
+
+        boolean isInside(Area ancestor) {
+            for (Area p = parent; p != null; p = p.parent) if (p == ancestor) return true;
+            return false;
+        }
     }
-    private record Visit(AccessibilityNodeInfo node, Area parent) {}
+    private record Visit(AccessibilityNodeInfo node, Area parent, Visit treeParent, long[] drawingPath) {}
+
+    static float swipeY(Rect bounds) { return bounds.top + bounds.height() * 0.71f; }
 
     static Area contentArea(List<Area> areas) {
         Area largest = null;
@@ -43,12 +59,24 @@ record Target(int id, Rect window, AccessibilityNodeInfo node) {
             if (largest == null || area.size() > largest.size()) largest = area;
         }
         if (largest == null) return null;
-        // A collapsing header can own the outer scroll view while the list receives the swipe.
-        // Follow the central content pane, keeping small independently scrolling widgets out.
         Area selected = largest;
-        for (Area area : areas) {
-            if (area.parent() == selected && area.size() > largest.size() / 2 &&
-                    area.bounds().contains(largest.bounds().centerX(), largest.bounds().centerY())) selected = area;
+        Area pane = largest;
+        for (int i = areas.indexOf(largest) + 1; i < areas.size(); i++) {
+            Area area = areas.get(i);
+            Rect r = area.bounds(), behind = selected.bounds();
+            boolean coversSwipe = r.contains(behind.centerX(), Math.round(swipeY(behind)));
+            if (area.parent() == selected) {
+                // A collapsing header can own the outer scroller while its main list receives the swipe.
+                boolean mainList = area.size() > pane.size() / 2 &&
+                        r.contains(pane.bounds().centerX(), pane.bounds().centerY());
+                // Web pages can expose a bottom sheet as a descendant of the page scroller.
+                boolean bottomSheet = coversSwipe && r.top > behind.top && r.bottom == behind.bottom &&
+                        r.left == behind.left && r.right == behind.right;
+                if (mainList || bottomSheet) selected = area;
+            } else if (coversSwipe && !area.isInside(selected) && !selected.isInside(area)) {
+                // A later branch in drawing order can sit over the larger pane in the same window.
+                pane = selected = area;
+            }
         }
         return selected;
     }
@@ -59,8 +87,8 @@ record Target(int id, Rect window, AccessibilityNodeInfo node) {
         List<Area> areas = new ArrayList<>();
         ArrayDeque<Visit> queue = new ArrayDeque<>();
         AccessibilityNodeInfo root = w.getRoot();
-        if (root != null) queue.add(new Visit(root, null));
-        for (int seen = 0; !queue.isEmpty() && seen < 600; seen++) {
+        if (root != null) queue.add(new Visit(root, null, null, new long[0]));
+        for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
             Visit visit = queue.remove();
             AccessibilityNodeInfo n = visit.node();
             Area parent = visit.parent();
@@ -68,16 +96,70 @@ record Target(int id, Rect window, AccessibilityNodeInfo node) {
                 Rect r = new Rect();
                 n.getBoundsInScreen(r);
                 if (r.intersect(window) && r.height() >= window.height() / 4) {
-                    parent = new Area(n, r, parent);
+                    parent = new Area(n, r, parent, visit);
                     areas.add(parent);
                 }
             }
-            for (int i = 0; i < n.getChildCount() && seen + queue.size() < 600; i++) {
+            for (int i = 0; i < n.getChildCount() && seen + queue.size() < NODE_LIMIT; i++) {
                 AccessibilityNodeInfo child = n.getChild(i);
-                if (child != null) queue.add(new Visit(child, parent));
+                if (child != null) {
+                    long[] path = Arrays.copyOf(visit.drawingPath(), visit.drawingPath().length + 1);
+                    // Drawing order is relative to siblings. Providers can omit it, so use child order for ties.
+                    path[path.length - 1] = ((long) child.getDrawingOrder() << 32) + i;
+                    queue.add(new Visit(child, parent, visit, path));
+                }
             }
         }
+        areas.sort((a, b) -> Arrays.compare(a.visit().drawingPath(), b.visit().drawingPath()));
         Area selected = contentArea(areas);
-        return new Target(w.getId(), window, selected == null ? null : selected.node());
+        if (selected == null) return new Target(w.getId(), window, null);
+        List<AccessibilityNodeInfo> parents = new ArrayList<>();
+        for (Visit p = selected.visit().treeParent(); p != null; p = p.treeParent()) parents.add(p.node());
+        return new Target(w.getId(), window, selected.node(), List.copyOf(parents));
+    }
+
+    /** Keeps the swipe length and moves its touch-down away from independently scrolling descendants. */
+    PointF swipeStart(Rect bounds, float length, int padding) {
+        if (node == null || !node.refresh()) return null;
+        PointF preferred = new PointF(bounds.exactCenterX(), swipeY(bounds));
+        int xPadding = Math.min(padding, bounds.width() / 4);
+        int yPadding = Math.min(padding, bounds.height() / 8);
+        Region starts = new Region(bounds.left + xPadding,
+                bounds.top + yPadding + (int) Math.ceil(length) + 1,
+                bounds.right - xPadding, bounds.bottom - yPadding);
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(node);
+        for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
+            AccessibilityNodeInfo n = queue.remove();
+            if (n != node && !n.isVisibleToUser()) continue;
+            if (n != node && verticalScroll(n) != VerticalScroll.NONE) {
+                Rect blocked = new Rect();
+                n.getBoundsInScreen(blocked);
+                if (blocked.intersect(bounds)) {
+                    blocked.inset(-xPadding, -yPadding);
+                    starts.op(blocked, Region.Op.DIFFERENCE);
+                }
+            }
+            for (int i = 0; i < n.getChildCount() && seen + queue.size() < NODE_LIMIT; i++) {
+                AccessibilityNodeInfo child = n.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        if (starts.contains(Math.round(preferred.x), Math.round(preferred.y))) return preferred;
+        RegionIterator regions = new RegionIterator(starts);
+        Rect r = new Rect();
+        PointF best = null;
+        float closest = Float.POSITIVE_INFINITY;
+        while (regions.next(r)) {
+            float x = Math.max(r.left, Math.min(r.right - 1, preferred.x));
+            float y = Math.max(r.top, Math.min(r.bottom - 1, preferred.y));
+            float dx = preferred.x - x, dy = preferred.y - y;
+            float distance = dx * dx + dy * dy;
+            if (distance < closest) {
+                best = new PointF(x, y);
+                closest = distance;
+            }
+        }
+        return best;
     }
 }

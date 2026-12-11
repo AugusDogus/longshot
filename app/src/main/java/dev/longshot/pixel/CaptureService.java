@@ -33,6 +33,7 @@ public final class CaptureService extends AccessibilityService {
     private ScrollMotion motion;
     private static final int QUIET_MS = 100;
     private static final int OVERSCROLL_SETTLE_MS = 450;
+    private static final String OTHER_SCROLLER = "A different area scrolled. Save the captured portion.";
     private long lastScroll, framed, overscrollDeadline;
     private File directory;
     private int generation, count;
@@ -52,9 +53,21 @@ public final class CaptureService extends AccessibilityService {
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if ((stage != Stage.READY && stage != Stage.SCROLLING && stage != Stage.READING) || target == null || motion == null || e.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-                e.getWindowId() != target.id() || target.node() == null || !target.node().equals(e.getSource())) {
+                e.getWindowId() != target.id() || target.node() == null) {
             if (BuildConfig.DEBUG && trace != null && e.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED)
                 trace.scroll(e, "ignored");
+            return;
+        }
+        AccessibilityNodeInfo source = e.getSource();
+        if (!target.node().equals(source)) {
+            boolean hasOffset = e.getScrollY() > 0 || e.getMaxScrollY() > 0;
+            int dx = e.getScrollDeltaX();
+            if (dx == 0 && e.getScrollDeltaY() == 0 && !hasOffset) return;
+            boolean verticalAncestor = (dx == 0 || dx == -1) && source != null && target.ancestors().contains(source);
+            motion.recordOtherScroller(verticalAncestor, hasOffset);
+            if (BuildConfig.DEBUG && trace != null)
+                trace.scroll(e, verticalAncestor ? "ancestor" : "other_scroller");
+            lastScroll = SystemClock.uptimeMillis();
             return;
         }
         // Shortly after a frame, an offset with no delta is a late report of where that frame was.
@@ -245,22 +258,27 @@ public final class CaptureService extends AccessibilityService {
         if (stage != Stage.READY) return;
         if (BuildConfig.DEBUG && trace != null) trace.begin(count);
         if (matchingWindow() == null) { finishStep("window_changed", "The app window changed. Save the captured portion."); return; }
-        show(Stage.SCROLLING);
         if (previous == null) { finishStep("no_scroll_area", "This app didn’t expose a scroll area. Save the current screenshot."); return; }
+        if (motion.otherScroller()) { finishStep("other_scroller", OTHER_SCROLLER); return; }
         Rect r = previous.bounds();
-        float x = r.exactCenterX(), start = r.top + r.height() * 0.71f;
+        float start = Target.swipeY(r);
         // Stop at the end of a reported range. Dragging past it can close an overlay, such as
         // Google's AI Mode pane, and move the page under the next frame.
         Integer remaining = motion.remaining();
         float end = remaining == null ? r.top + r.height() * 0.33f :
                 Math.max(r.top + r.height() * 0.33f, start - remaining - ViewConfiguration.get(this).getScaledTouchSlop());
+        float length = start - end;
+        PointF touch = target.swipeStart(r, length, dp(16));
+        if (touch == null) { finishStep("no_clear_swipe", "Couldn’t find a clear place to scroll. Save the captured portion."); return; }
+        float x = touch.x, releaseY = touch.y - length;
+        show(Stage.SCROLLING);
         if (BuildConfig.DEBUG && trace != null)
             trace.event("swipe", "window", DebugTrace.bounds(target.window()), "target", DebugTrace.bounds(r),
-                    "x", x, "startY", start, "endY", end, "length", start - end,
-                    "holdEndY", end - 1, "swipeMs", 320, "holdMs", 120, "remaining", remaining);
+                    "x", x, "startY", touch.y, "endY", releaseY, "length", length,
+                    "holdEndY", releaseY - 1, "swipeMs", 320, "holdMs", 120, "remaining", remaining);
         Path path = new Path();
-        path.moveTo(x, start);
-        path.lineTo(x, end);
+        path.moveTo(x, touch.y);
+        path.lineTo(x, releaseY);
         // Hold the endpoint briefly to release with zero velocity and leave a reliable overlap.
         GestureDescription.StrokeDescription swipe = new GestureDescription.StrokeDescription(path, 0, 320, true);
         int token = generation;
@@ -276,7 +294,7 @@ public final class CaptureService extends AccessibilityService {
                 // A stationary pointer injects no moves. ScrollView, which React Native lists use,
                 // reads its fling velocity before it records the lift, so it would fling at the
                 // swipe's speed. Creeping one pixel keeps the latest samples near zero velocity.
-                Path hold = new Path(); hold.moveTo(x, end); hold.lineTo(x, end - 1);
+                Path hold = new Path(); hold.moveTo(x, releaseY); hold.lineTo(x, releaseY - 1);
                 GestureDescription release = new GestureDescription.Builder().addStroke(swipe.continueStroke(hold, 0, 120, false)).build();
                 if (!dispatchGesture(release, new GestureResultCallback() {
                     @Override public void onCompleted(GestureDescription g) {
@@ -296,6 +314,7 @@ public final class CaptureService extends AccessibilityService {
         if (token != generation) return;
         AccessibilityWindowInfo window = matchingWindow();
         if (window == null) { finishStep("window_changed", "The app window changed during capture."); return; }
+        if (previous != null && motion.otherScroller()) { finishStep("other_scroller", OTHER_SCROLLER); return; }
         if (SystemClock.uptimeMillis() - lastScroll < QUIET_MS) {
             retryAfterMotion(token, retry, settle);
             return;

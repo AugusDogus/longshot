@@ -7,6 +7,47 @@ public class ScrollMotionTest {
     private static Viewport.Distance children(int shift) { return new Viewport.Distance(shift, 2, shift); }
     private static Viewport.Distance strongChildren(int shift) { return new Viewport.Distance(shift, 4, shift); }
 
+    @Test public void refusesAnIndependentScrollEvenWhenTheTargetMoves() {
+        var motion = new ScrollMotion();
+        motion.record(0, 50, 50, 500);
+        int revision = motion.revision;
+        motion.recordOtherScroller(false, true);
+        assertTrue(motion.otherScroller());
+        assertEquals(revision + 1, motion.revision);
+        assertEquals(Integer.valueOf(450), motion.remaining());
+        assertNull(motion.distance(children(50), false));
+        assertNull(motion.distance(children(70), true));
+        motion.checkpoint();
+        assertFalse(motion.otherScroller());
+        assertEquals(ScrollMotion.Estimate.exact(50), motion.distance(children(50), false));
+    }
+
+    @Test public void collapsingParentRequiresMeasuredChildrenAndAMovingListOrigin() {
+        var motion = new ScrollMotion();
+        motion.record(0, 50, -1, -1);
+        motion.recordOtherScroller(true, true);
+        assertFalse(motion.otherScroller());
+        assertEquals(ScrollMotion.Estimate.exact(120), motion.distance(children(120), true));
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, true));
+        assertNull(motion.distance(children(50), false));
+    }
+
+    @Test public void preservesTheChromeStickyPageWithOffsetFreeReportsFromItsHost() {
+        // Controlled sticky-header trace, first step. Host deltas never enter the distance.
+        var motion = new ScrollMotion(2.625f);
+        motion.record(-1, -1, 6, 3099);
+        motion.recordOtherScroller(true, false);
+        motion.record(-1, -1, 395, 3099);
+        motion.recordOtherScroller(true, false);
+        motion.record(-1, -1, 761, 3099);
+        motion.recordOtherScroller(true, false);
+        motion.record(-1, -1, 762, 3099);
+        motion.recordOtherScroller(true, false);
+        assertEquals(ScrollMotion.Estimate.between(758, 764), motion.distance(children(761), false));
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, false));
+        motion.recordOtherScroller(true, true);
+        assertNull(motion.distance(children(761), false));
+    }
     @Test public void usesOnlyAReportedPositiveRangeForTheCurrentFrame() {
         ScrollMotion s = new ScrollMotion();
         s.record(0, 2, 0, 0);
