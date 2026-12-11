@@ -13,6 +13,7 @@ bash tools/devtest/run.sh run com.android.settings 'Settings main list' --hold -
 The runner temporarily enables Longshot if needed, drives the controls using their debug-logged positions, and takes a reference screenshot after slow swipes reach a stable bottom. It writes the frames, trace, checker output and reference to `C:/Users/User/.t3/projects/longshot-testrun/results/` and appends a row to `results.tsv` in the parent directory. Omit the launch arguments to capture the page already on screen.
 
 - Use '--more 3' for three taps, '--hold' to capture continuously, or '--stop' to start continuous capture and tap Stop. To test a deliberate early save, add '--expect manual_save --bottom-swipes 0'. The default waits for the end and expects at least one verified seam.
+- Use '--bottom-start 80' if a reply box or other overlay intercepts reference swipes. The number is the percentage down the selected area where the swipe starts, and the default is 90.
 - Add '--rotation 1', '--density 356', '--font 1.3', '--night no', or '--navigation 3-button' before '--'. The runner restores settings on exit and leaves charging stay-awake at 7. '--split TASK 0' uses SystemUI's split-screen command when the device exposes it. The task must already exist and the device must start fullscreen.
 
 ## App sweep

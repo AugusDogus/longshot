@@ -252,12 +252,12 @@ foreground() {
         /topResumedActivity=/ && index($0, app) { active=1 } END { exit !active }'
 }
 bottom() {
-    local dest=$1 swipes=$2 bounds x start end left top right low i previously= current= stable=0
+    local dest=$1 swipes=$2 start_percent=$3 bounds x start end left top right low i previously= current= stable=0
     bounds=$(report bounds "$(cygpath -am "$dest")")
     [[ "$bounds" =~ ^[0-9]+,[0-9]+,[0-9]+,[0-9]+$ ]] || { echo 'No target for bottom reference' >&2; return 1; }
     IFS=, read -r left top right low <<< "$bounds"
     x=$(((left + right) / 2))
-    start=$((top + (low - top) * 9 / 10))
+    start=$((top + (low - top) * start_percent / 100))
     end=$((top + (low - top) * 2 / 10))
     [[ "$start" -gt "$end" ]] || return 1
     for ((i=0; i<swipes; i++)); do
@@ -290,7 +290,7 @@ stability() {
 run() {
     local app=$1 scenario=$2
     shift 2
-    local limit=45 mode=until bottom_limit=24 expected=end_of_page version device since dir previous remote path i
+    local limit=45 mode=until bottom_limit=24 bottom_start=90 expected=end_of_page version device since dir previous remote path i
     local split_task= split_side= line
     local stable=yes found_bottom=no
     local -a options=() launch=() checker=()
@@ -300,6 +300,7 @@ run() {
             --max-more) limit=$2; shift 2 ;;
             --hold|--stop) mode=${1#--}; shift ;;
             --bottom-swipes) bottom_limit=$2; shift 2 ;;
+            --bottom-start) bottom_start=$2; shift 2 ;;
             --expect) expected=$2; shift 2 ;;
             --rotation|--density|--font|--night|--navigation) options+=("${1#--}" "$2"); shift 2 ;;
             --split) split_task=$2; split_side=$3; shift 3 ;;
@@ -308,6 +309,7 @@ run() {
         esac
     done
     [[ "$app" =~ ^[a-zA-Z0-9_.]+$ && "$limit" =~ ^[0-9]+$ && "$bottom_limit" =~ ^[0-9]+$ ]] || fail 'Invalid app or limit'
+    [[ "$bottom_start" =~ ^[2-9][0-9]$ && "$bottom_start" -gt 20 ]] || fail 'Bottom swipe start must be 21 through 99 percent'
     [[ "$scenario" != *$'\t'* && "$scenario" != *$'\n'* ]] || fail 'Scenario must fit in one TSV field'
     version=$(shell dumpsys package "$app" | sed -n 's/^[[:space:]]*versionName=//p' | sed -n '1p')
     device="$(shell getprop ro.product.model) ($ANDROID_SERIAL, Android $(shell getprop ro.build.version.release))"
@@ -345,7 +347,7 @@ run() {
             adb pull "$path" "$(cygpath -am "$dir/saved.png")"
             checker+=("$(cygpath -am "$dir/saved.png")")
             if ((bottom_limit > 0)) && foreground "$app"; then
-                if bottom "$dir" "$bottom_limit"; then found_bottom=yes; fi
+                if bottom "$dir" "$bottom_limit" "$bottom_start"; then found_bottom=yes; fi
                 if [[ -s "$dir/bottom.png" ]]; then checker+=("$(cygpath -am "$dir/bottom.png")"); fi
             fi
         fi
