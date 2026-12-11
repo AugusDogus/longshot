@@ -45,7 +45,13 @@ public class FramesTest {
         try (Frames frames = new Frames()) {
             for (int offset : offsets) {
                 Bitmap view = viewport(expected, offset);
-                try { assertEquals("Scroll offset " + offset, Frames.Result.ADDED, frames.add(view, window, viewport, offset - previous, temp.getRoot())); }
+                try {
+                    int shift = offset - previous;
+                    var estimate = shift == 0 ? null : ScrollMotion.Estimate.between(shift - 1, shift);
+                    Integer measured = frames.measure(view, window, viewport, estimate);
+                    assertEquals("Scroll offset " + offset, shift == 0 ? null : Integer.valueOf(shift), measured);
+                    assertEquals(Frames.Result.ADDED, frames.add(view, window, viewport, measured, temp.getRoot()));
+                }
                 finally { view.recycle(); }
                 previous = offset;
             }

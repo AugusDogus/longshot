@@ -18,6 +18,20 @@ final class Frames implements AutoCloseable {
     CaptureFile output;
     private int previousHeight;
     private Rect previousArea;
+    private FrameOverlap.Sample previousSample;
+
+    Integer measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate) {
+        FrameOverlap.Sample sample = null;
+        if (area != null && !area.isEmpty() && window.contains(area) &&
+                window.height() == frame.getHeight() && window.width() == frame.getWidth()) {
+            sample = FrameOverlap.sample((into, x, y, width, height) ->
+                    frame.getPixels(into, 0, width, x, y, width, height),
+                    area.left, area.top, area.right, area.bottom, window.left, window.top);
+        }
+        Integer distance = FrameOverlap.distance(estimate, previousSample, sample);
+        previousSample = sample;
+        return distance;
+    }
 
     Result add(Bitmap frame, Rect window, Rect area, Integer distance, File directory) throws IOException {
         int height = frame.getHeight();
@@ -49,5 +63,8 @@ final class Frames implements AutoCloseable {
 
     boolean hasScrollArea() { return previousArea != null; }
 
-    @Override public void close() { if (output != null) output.close(); }
+    @Override public void close() {
+        previousSample = null;
+        if (output != null) output.close();
+    }
 }

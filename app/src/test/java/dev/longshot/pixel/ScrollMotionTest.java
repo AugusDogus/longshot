@@ -4,6 +4,9 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ScrollMotionTest {
+    private static Viewport.Distance children(int shift) { return new Viewport.Distance(shift, 2, shift); }
+    private static Viewport.Distance strongChildren(int shift) { return new Viewport.Distance(shift, 4, shift); }
+
     @Test public void usesOnlyAReportedPositiveRangeForTheCurrentFrame() {
         ScrollMotion s = new ScrollMotion();
         s.record(0, 2, 0, 0);
@@ -21,55 +24,55 @@ public class ScrollMotionTest {
         s.record(0, 0, 300, 0);
         s.checkpoint();
         s.record(0, 48, 400, 0);
-        assertEquals(Integer.valueOf(100), s.distance(new Viewport.Distance(100), false));
-        assertNull(s.distance(new Viewport.Distance(75), false));
+        assertEquals(ScrollMotion.Estimate.exact(100), s.distance(children(100), false));
+        assertNull(s.distance(children(75), false));
     }
 
     @Test public void sumsConsumedDistanceWithConstantListOffset() {
         ScrollMotion s = new ScrollMotion();
         s.record(0, 45, 0, 0); s.record(0, 17, 0, 0);
-        assertEquals(Integer.valueOf(62), s.distance(Viewport.Missing.INSTANCE, false));
+        assertEquals(ScrollMotion.Estimate.exact(62), s.distance(Viewport.Missing.INSTANCE, false));
         s.checkpoint(); s.record(0, 6, 0, 0);
-        assertEquals(Integer.valueOf(6), s.distance(new Viewport.Distance(6), false));
+        assertEquals(ScrollMotion.Estimate.exact(6), s.distance(children(6), false));
     }
     @Test public void absoluteOffsetsRequireTwoObservations() {
         ScrollMotion s = new ScrollMotion();
         s.record(-1, -1, 1350, 0);
         assertNull(s.distance(Viewport.Missing.INSTANCE, false));
         s.checkpoint(); s.record(-1, -1, 1550, 0);
-        assertEquals(Integer.valueOf(200), s.distance(Viewport.Missing.INSTANCE, false));
+        assertEquals(ScrollMotion.Estimate.exact(200), s.distance(Viewport.Missing.INSTANCE, false));
     }
     @Test public void usesChildPositionsWhenEventsLackDistance() {
         ScrollMotion s = new ScrollMotion();
         s.record(-1, -1, 0, 0);
-        assertEquals(Integer.valueOf(158), s.distance(new Viewport.Distance(158), false));
+        assertEquals(ScrollMotion.Estimate.exact(158), s.distance(children(158), false));
     }
-    @Test public void chromeFinalScrollUsesVisibleChildDistanceWhenOffsetRoundsDifferently() {
+    @Test public void closeAbsoluteAndChildEvidenceRequiresPixelResolution() {
         ScrollMotion s = new ScrollMotion();
         s.record(-1, -1, 960, 0);
         s.checkpoint();
         s.record(-1, -1, 1621, 0);
-        assertEquals(Integer.valueOf(660), s.distance(new Viewport.Distance(660), false));
-        assertEquals(Integer.valueOf(662), s.distance(new Viewport.Distance(662), false));
-        assertNull(s.distance(new Viewport.Distance(659), false));
+        assertEquals(ScrollMotion.Estimate.between(660, 661), s.distance(children(660), false));
+        assertEquals(ScrollMotion.Estimate.between(661, 662), s.distance(children(662), false));
+        assertNull(s.distance(children(659), false));
     }
     @Test public void fractionalDensityAllowsOneCssPixelBetweenOffsetAndChildren() {
         ScrollMotion s = new ScrollMotion(2.225f);
         s.record(-1, -1, 4768, 0);
         s.checkpoint();
         s.record(-1, -1, 5536, 0);
-        assertEquals(Integer.valueOf(770), s.distance(new Viewport.Distance(770), false));
-        assertEquals(Integer.valueOf(771), s.distance(new Viewport.Distance(771), false));
-        assertNull(s.distance(new Viewport.Distance(772), false));
+        assertEquals(ScrollMotion.Estimate.between(768, 770), s.distance(children(770), false));
+        assertEquals(ScrollMotion.Estimate.between(768, 771), s.distance(children(771), false));
+        assertNull(s.distance(children(772), false));
     }
     @Test public void lateChromeOffsetLocatesTheFrameBeforeTheNextSwipe() {
         ScrollMotion s = new ScrollMotion();
         s.record(-1, -1, 43, 2424);
-        assertEquals(Integer.valueOf(759), s.distance(new Viewport.Distance(759), false));
+        assertEquals(ScrollMotion.Estimate.between(758, 760), s.distance(children(759), false));
         s.checkpoint(759);
         assertTrue(s.rebase(760, 2424));
         s.record(-1, -1, 1250, 2424);
-        assertEquals(Integer.valueOf(490), s.distance(new Viewport.Distance(490), false));
+        assertEquals(ScrollMotion.Estimate.exact(490), s.distance(children(490), false));
     }
     @Test public void offsetThatContradictsTheMeasuredFrameStillCountsAsMotion() {
         ScrollMotion s = new ScrollMotion();
@@ -81,7 +84,7 @@ public class ScrollMotionTest {
         assertFalse(s.rebase(900, 0));
         s.record(-1, -1, 900, 0);
         assertFalse(s.rebase(1000, 0));
-        assertEquals(Integer.valueOf(199), s.distance(Viewport.Missing.INSTANCE, false));
+        assertEquals(ScrollMotion.Estimate.exact(199), s.distance(Viewport.Missing.INSTANCE, false));
     }
     @Test public void remainingUsesTheLatestReportedRange() {
         ScrollMotion s = new ScrollMotion();
@@ -99,16 +102,62 @@ public class ScrollMotionTest {
         ScrollMotion s = new ScrollMotion();
         s.record(0, 50, 150, 0);
         assertNull(s.distance(Viewport.Missing.INSTANCE, true));
-        assertEquals(Integer.valueOf(80), s.distance(new Viewport.Distance(80), true));
+        assertEquals(ScrollMotion.Estimate.exact(80), s.distance(children(80), true));
         assertNull(s.distance(Viewport.Conflict.INSTANCE, false));
     }
     @Test public void declinesConflictingOrHorizontalMotion() {
         ScrollMotion s = new ScrollMotion();
         s.record(0, 45, 350, 0);
-        assertNull(s.distance(new Viewport.Distance(50), false));
+        assertNull(s.distance(children(50), false));
         s.checkpoint(); s.record(0, 45, 500, 0);
         assertNull(s.distance(Viewport.Missing.INSTANCE, false));
         s.checkpoint(); s.record(12, 20, 520, 0);
-        assertNull(s.distance(new Viewport.Distance(20), false));
+        assertNull(s.distance(children(20), false));
+    }
+
+    @Test public void incompleteDeltasNeedStrongExactGeometryAndPixels() {
+        ScrollMotion s = new ScrollMotion(2.625f);
+        s.record(0, 0, 0, 0);
+        assertNull(s.distance(children(620), false));
+        assertEquals(ScrollMotion.Estimate.between(620, 620), s.distance(strongChildren(620), false));
+        s.checkpoint();
+        s.record(0, 287, 0, 0);
+        s.record(0, 142, 0, 0);
+        s.record(0, 1, 0, 0);
+        assertEquals(ScrollMotion.Estimate.between(840, 840), s.distance(strongChildren(840), false));
+        assertNull(s.distance(new Viewport.Distance(840, 4, 841), false));
+        assertNull(s.distance(strongChildren(400), false));
+        s.record(0, -20, 0, 0);
+        assertNull(s.distance(strongChildren(840), false));
+    }
+
+    @Test public void jumpingOffsetsCanBeOverruledOnlyWithStrongGeometryAndPixels() {
+        ScrollMotion s = new ScrollMotion(2.625f);
+        assertTrue(s.rebase(2319, 2419));
+        s.record(0, 37, 2358, 2458);
+        s.record(0, -1, 2030, 2130);
+        assertNull(s.distance(children(101), false));
+        assertEquals(ScrollMotion.Estimate.between(101, 101), s.distance(strongChildren(101), false));
+        s.checkpoint();
+        s.record(0, -1, 2131, 2130);
+        assertNull(s.distance(strongChildren(500), false));
+        s.checkpoint();
+        s.record(0, -1, 2525, 2625);
+        assertEquals(ScrollMotion.Estimate.between(101, 101), s.distance(strongChildren(101), false));
+    }
+
+    @Test public void checkpointCanConfirmTheResolvedDistanceAfterNewEventsArrive() {
+        ScrollMotion s = new ScrollMotion();
+        assertTrue(s.rebase(200, 1000));
+        s.record(0, -1, 398, 1000);
+        s.checkpoint();
+        s.confirmDistance(200);
+        assertFalse(s.rebase(398, 1000));
+        assertTrue(s.rebase(401, 1000));
+        s.record(0, -1, 700, 1000);
+        s.checkpoint();
+        s.record(0, 40, 740, 1000);
+        s.confirmDistance(299);
+        assertEquals(ScrollMotion.Estimate.exact(40), s.distance(Viewport.Missing.INSTANCE, false));
     }
 }

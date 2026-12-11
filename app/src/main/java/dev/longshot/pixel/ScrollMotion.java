@@ -3,8 +3,8 @@ package dev.longshot.pixel;
 /** Scroll events from the selected node between two captures. Android uses -1 for an absent delta. */
 final class ScrollMotion {
     private long sum;
-    private boolean received, complete = true, horizontal;
-    private Integer startOffset, endOffset, captured;
+    private boolean received, complete = true, horizontal, backwardsOffset, reverseDelta, rangeChanged;
+    private Integer startOffset, endOffset, captured, checkpointStart;
     private boolean atReportedBottom;
     private int reportedY = -1, reportedMax;
     /**
@@ -13,6 +13,13 @@ final class ScrollMotion {
      */
     private final int slack;
     int revision;
+
+    record Estimate(int low, int high, boolean checkPixels) {
+        static Estimate exact(int pixels) { return new Estimate(pixels, pixels, false); }
+        static Estimate between(int first, int second) {
+            return new Estimate(Math.min(first, second), Math.max(first, second), true);
+        }
+    }
 
     ScrollMotion() { this(1); }
 
@@ -24,6 +31,10 @@ final class ScrollMotion {
         if (dx != 0 && dx != -1) horizontal = true;
         if (dy == -1) complete = false;
         else sum += dy;
+        if (dy < -1) reverseDelta = true;
+        if (y >= 0 && reportedY >= 0 && (long) reportedY - y > slack) backwardsOffset = true;
+        if (maxY > 0 && reportedMax > 0 && Math.abs((long) maxY - reportedMax) > slack)
+            rangeChanged = true;
         endOffset = y >= 0 ? Integer.valueOf(y) : null;
         // Both fields default to zero when a view omits its range.
         atReportedBottom = maxY > 0 && y == maxY;
@@ -37,26 +48,56 @@ final class ScrollMotion {
     /** Pixels left to scroll by the latest report, or null when the view omits its range. */
     Integer remaining() { return reportedMax > 0 && reportedY >= 0 ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null; }
 
-    Integer distance(Viewport.Evidence geometry, boolean movedOrigin) {
+    Estimate distance(Viewport.Evidence geometry, boolean movedOrigin) {
         if (horizontal || geometry == Viewport.Conflict.INSTANCE) return null;
-        Integer children = geometry instanceof Viewport.Distance d ? Integer.valueOf(d.pixels()) : null;
+        Viewport.Distance children = geometry instanceof Viewport.Distance d ? d : null;
         // When the viewport itself moves, content offsets and shifts on screen use different origins.
-        if (movedOrigin) return children;
-        // RecyclerView can expose a constant scrollY while reporting consumed pixel deltas.
-        Long measured = received && complete ? Long.valueOf(sum) : null;
+        if (movedOrigin) return children == null ? null : childEstimate(children, false);
+        Long absolute = null;
         if (startOffset != null && endOffset != null && !startOffset.equals(endOffset)) {
-            long absolute = (long) endOffset - startOffset;
-            if (measured != null && measured != absolute &&
-                    (children == null || Math.abs(children.longValue() - absolute) > slack)) return null;
-            measured = absolute;
+            absolute = (long) endOffset - startOffset;
         }
-        if (measured == null) return children;
-        if (measured < 0 || measured > Integer.MAX_VALUE) return null;
-        if (children != null) {
-            // Chrome rounds its scroll offset and on-screen child positions separately.
-            return Math.abs(children.longValue() - measured) <= slack ? children : null;
+        // RecyclerView can expose a constant scrollY while reporting consumed pixel deltas.
+        Long delta = received && complete ? Long.valueOf(sum) : null;
+        Long measured = absolute != null ? absolute : delta;
+        if (children == null) {
+            if (measured == null || measured < 0 || measured > Integer.MAX_VALUE) return null;
+            if (absolute != null && delta != null && !absolute.equals(delta)) {
+                return absolute > 0 && delta > 0 && delta <= Integer.MAX_VALUE
+                        && !reverseDelta && !backwardsOffset && !rangeChanged
+                        && Math.abs(absolute - delta) <= slack ? Estimate.between(absolute.intValue(), delta.intValue()) : null;
+            }
+            return Estimate.exact(measured.intValue());
         }
-        return measured.intValue();
+        int shift = children.pixels();
+        if (measured == null) return childEstimate(children, received && !complete && reportedMax > 0);
+        if (measured > 0 && Math.abs(shift - measured) <= slack) {
+            int low = Math.min(Math.min(shift, children.otherShift()), measured.intValue());
+            int high = Math.max(Math.max(shift, children.otherShift()), measured.intValue());
+            if (absolute != null && delta != null && delta > 0 && delta <= Integer.MAX_VALUE && Math.abs(shift - delta) <= slack
+                    && Math.abs(absolute - delta) <= slack) {
+                low = Math.min(low, delta.intValue());
+                high = Math.max(high, delta.intValue());
+            }
+            return low == high ? Estimate.exact(shift) : Estimate.between(low, high);
+        }
+
+        // A partial stream can undercount forward motion. A jumping absolute offset can
+        // instead describe a changing virtual range. Require independent, exact child positions
+        // and a pixel confirmation before overriding either one.
+        boolean incompleteDeltas = absolute == null && reportedMax <= 0 && !backwardsOffset && measured >= 0 && measured < shift;
+        boolean discontinuousOffset = absolute != null && (backwardsOffset || rangeChanged)
+                && sum >= 0 && sum <= shift + (long) slack;
+        return children.exactPositions() >= 4 && children.otherShift() == shift && !reverseDelta
+                && (incompleteDeltas || discontinuousOffset)
+                ? Estimate.between(shift, shift) : null;
+    }
+
+    private Estimate childEstimate(Viewport.Distance children, boolean offsetWithoutBaseline) {
+        int shift = children.pixels();
+        if (offsetWithoutBaseline)
+            return Estimate.between(Math.max(1, shift - slack), shift + slack);
+        return children.otherShift() == shift ? Estimate.exact(shift) : Estimate.between(shift, children.otherShift());
     }
 
     /**
@@ -76,12 +117,21 @@ final class ScrollMotion {
 
     /** Starts the next frame's motion. {@code distance} is the measured shift of the frame just taken. */
     void checkpoint(Integer distance) {
-        captured = startOffset != null && distance != null ? Integer.valueOf(startOffset + distance) : null;
+        checkpointStart = startOffset;
+        confirmDistance(distance);
         if (received) startOffset = endOffset;
         sum = 0;
         received = false;
         atReportedBottom = false;
         complete = true;
         horizontal = false;
+        backwardsOffset = false;
+        reverseDelta = false;
+        rangeChanged = false;
+    }
+
+    // The worker can finish the pixel check after events for the next frame have arrived.
+    void confirmDistance(Integer distance) {
+        captured = checkpointStart != null && distance != null ? Integer.valueOf(checkpointStart + distance) : null;
     }
 }

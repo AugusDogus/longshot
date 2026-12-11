@@ -16,7 +16,7 @@ public class ViewportTest {
     @Test public void twoMovingRowsAgreeWhilePinnedItemStaysStill() {
         var before = at(Map.of(first, 30, second, 280, third, 490));
         var after = at(Map.of(first, 30, second, 150, third, 360));
-        assertEquals(new Viewport.Distance(130), before.childDistance(after));
+        assertEquals(new Viewport.Distance(130, 2, 130), before.childDistance(after));
     }
     @Test public void repeatedObservationsAtOnePositionAreInsufficient() {
         var before = at(Map.of(first, 280, second, 280));
@@ -26,12 +26,12 @@ public class ViewportTest {
     @Test public void roundingOnePixelApartStillAgreesOnTheMoreCommonShift() {
         var before = at(Map.of(first, 1000, second, 1300, third, 1600, fourth, 1900));
         var after = at(Map.of(first, 235, second, 535, third, 834, fourth, 1135));
-        assertEquals(new Viewport.Distance(765), before.childDistance(after));
+        assertEquals(new Viewport.Distance(765, 3, 766), before.childDistance(after));
     }
     @Test public void twoPositionsOnePixelApartAreEnough() {
         var before = at(Map.of(first, 1000, second, 1300));
         var after = at(Map.of(first, 235, second, 534));
-        assertEquals(new Viewport.Distance(765), before.childDistance(after));
+        assertEquals(new Viewport.Distance(765, 1, 766), before.childDistance(after));
     }
     @Test public void shiftsSpreadOverTwoPixelsConflict() {
         var before = at(Map.of(first, 1000, second, 1300, third, 1600));

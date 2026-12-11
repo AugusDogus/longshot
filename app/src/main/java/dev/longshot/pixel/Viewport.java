@@ -13,7 +13,7 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
     record Anchor(AccessibilityNodeInfo node, String label, String uniqueId, int left, int width, int height) {}
 
     sealed interface Evidence permits Distance, Missing, Conflict {}
-    record Distance(int pixels) implements Evidence {}
+    record Distance(int pixels, int exactPositions, int otherShift) implements Evidence {}
     enum Missing implements Evidence { INSTANCE }
     enum Conflict implements Evidence { INSTANCE }
 
@@ -57,7 +57,7 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
         }
         // At a fractional display scale, Chrome rounds each child's screen position on its own,
         // so children that moved together can report shifts one pixel apart.
-        Integer distance = null;
+        Distance distance = null;
         for (int shift : positions.keySet()) {
             if (positions.containsKey(shift - 1)) continue;
             Set<Integer> seen = new HashSet<>(positions.get(shift));
@@ -65,8 +65,10 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
             if (above != null) seen.addAll(above);
             if (seen.size() < 2) continue;
             if (distance != null || (above != null && positions.containsKey(shift + 2))) return Conflict.INSTANCE;
-            distance = above != null && above.size() > positions.get(shift).size() ? shift + 1 : shift;
+            int preferred = above != null && above.size() > positions.get(shift).size() ? shift + 1 : shift;
+            int other = above == null ? preferred : (preferred == shift ? shift + 1 : shift);
+            distance = new Distance(preferred, positions.get(preferred).size(), other);
         }
-        return distance == null ? Missing.INSTANCE : new Distance(distance);
+        return distance == null ? Missing.INSTANCE : distance;
     }
 }

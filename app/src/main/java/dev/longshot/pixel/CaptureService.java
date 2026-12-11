@@ -306,13 +306,15 @@ public final class CaptureService extends AccessibilityService {
             ui.postDelayed(() -> shoot(token, retry, settle + 1), 180);
             return;
         }
-        if (previous != null && current != null && settle < 6) {
-            Viewport.Evidence shift = previous.childDistance(current);
+        Viewport.Evidence shift = previous == null || current == null ? Viewport.Missing.INSTANCE : previous.childDistance(current);
+        boolean movedOrigin = previous != null && current != null && previous.bounds().top != current.bounds().top;
+        ScrollMotion.Estimate estimate = motion.distance(shift, movedOrigin);
+        if (settle < 6 && shift instanceof Viewport.Distance) {
             // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
             // While children agree on a shift that the offsets contradict, give them time to catch up.
-            if (shift instanceof Viewport.Distance && motion.distance(shift, previous.bounds().top != current.bounds().top) == null) {
+            if (estimate == null || (estimate.checkPixels() && estimate.low() == estimate.high())) {
                 if (BuildConfig.DEBUG && trace != null) {
-                    trace.measure(previous, current, shift, previous.bounds().top != current.bounds().top, null);
+                    trace.measure(previous, current, shift, movedOrigin, null);
                     trace.waitFor("offset_disagrees_with_children", 200, retry, settle);
                 }
                 ui.postDelayed(() -> shoot(token, retry, settle + 1), 200);
@@ -346,18 +348,15 @@ public final class CaptureService extends AccessibilityService {
                     finishStep("window_changed", "The app window changed during capture.");
                     return;
                 }
-                Viewport.Evidence fromChildren = previous == null || current == null ? Viewport.Missing.INSTANCE : previous.childDistance(current);
-                boolean movedOrigin = previous != null && current != null && previous.bounds().top != current.bounds().top;
-                Integer distance = motion.distance(fromChildren, movedOrigin);
                 DebugTrace debug = BuildConfig.DEBUG ? trace : null;
-                if (debug != null) debug.measure(previous, current, fromChildren, movedOrigin, distance);
                 String rawName = debug == null ? null : debug.nextFrame();
-                motion.checkpoint(distance);
+                motion.checkpoint();
                 Frames session = frames;
                 Target area = target;
                 worker.execute(() -> {
                     Frames.Result result;
                     boolean written = false;
+                    Integer distance;
                     try (buffer) {
                         Bitmap gpu = Bitmap.wrapHardwareBuffer(buffer, shot.getColorSpace());
                         if (gpu == null) throw new IOException("Android returned an unreadable screenshot.");
@@ -367,13 +366,15 @@ public final class CaptureService extends AccessibilityService {
                         if (image == null) throw new IOException("There is not enough memory for this frame.");
                         try {
                             if (debug != null) written = debug.writeFrame(rawName, image);
-                            result = session.add(image, area.window(), current == null ? null : current.bounds(), distance, directory);
+                            Rect bounds = current == null ? null : current.bounds();
+                            distance = session.measure(image, area.window(), bounds, estimate);
+                            result = session.add(image, area.window(), bounds, distance, directory);
                         } finally { image.recycle(); }
                     } catch (IOException | RuntimeException e) {
                         boolean rawWritten = written;
                         ui.post(() -> {
                             if (token != generation) return;
-                            if (debug != null) debug.frame(rawName, rawWritten, area.window(), current, distance, "ERROR");
+                            if (debug != null) debug.frame(rawName, rawWritten, area.window(), current, null, "ERROR");
                             finishStep("frame_error", "Frame capture failed. " + e.getMessage());
                         });
                         return;
@@ -382,8 +383,12 @@ public final class CaptureService extends AccessibilityService {
                     boolean rawWritten = written;
                     ui.post(() -> {
                         if (token != generation) return;
-                        if (debug != null) debug.frame(rawName, rawWritten, area.window(), current, distance, result.name());
+                        if (debug != null) {
+                            debug.measure(previous, current, shift, movedOrigin, distance);
+                            debug.frame(rawName, rawWritten, area.window(), current, distance, result.name());
+                        }
                         if (result != Frames.Result.ADDED) { finishStep(result.name(), result.message); return; }
+                        motion.confirmDistance(distance);
                         previous = current;
                         framed = SystemClock.uptimeMillis();
                         count++;
