@@ -5,6 +5,7 @@ import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.Region;
 import android.graphics.RegionIterator;
+import android.text.TextUtils;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayDeque;
@@ -13,10 +14,11 @@ import java.util.Arrays;
 import java.util.List;
 import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.*;
 
-record Target(int id, Rect window, AccessibilityNodeInfo node, List<AccessibilityNodeInfo> ancestors) {
+record Target(int id, Rect window, AccessibilityNodeInfo node, List<AccessibilityNodeInfo> ancestors,
+              boolean pixelsOnly) {
     private static final int NODE_LIMIT = 600;
 
-    Target(int id, Rect window, AccessibilityNodeInfo node) { this(id, window, node, List.of()); }
+    Target(int id, Rect window, AccessibilityNodeInfo node) { this(id, window, node, List.of(), false); }
 
     enum VerticalScroll { NONE, END, MORE }
 
@@ -92,14 +94,22 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         ArrayDeque<Visit> queue = new ArrayDeque<>();
         AccessibilityNodeInfo root = w.getRoot();
         if (root != null) queue.add(new Visit(root, null, null, new long[0]));
-        for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
+        boolean onlyWindowContainers = true;
+        int visibleContainers = 0;
+        int seen = 0;
+        for (; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
             Visit visit = queue.remove();
             AccessibilityNodeInfo n = visit.node();
             Area parent = visit.parent();
-            if (n.isVisibleToUser() && verticalScroll(n) != VerticalScroll.NONE) {
+            if (n.isVisibleToUser()) {
                 Rect r = new Rect();
                 n.getBoundsInScreen(r);
-                if (r.intersect(window) && r.height() >= window.height() / 4) {
+                VerticalScroll scroll = verticalScroll(n);
+                if (onlyWindowContainers) {
+                    onlyWindowContainers = scroll == VerticalScroll.NONE && isWindowContainer(n, r, window);
+                    if (onlyWindowContainers) visibleContainers++;
+                }
+                if (scroll != VerticalScroll.NONE && r.intersect(window) && r.height() >= window.height() / 4) {
                     parent = new Area(n, r, parent, visit);
                     areas.add(parent);
                 }
@@ -116,16 +126,36 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         }
         areas.sort((a, b) -> Arrays.compare(a.visit().drawingPath(), b.visit().drawingPath()));
         Area selected = contentArea(areas);
-        if (selected == null) return new Target(w.getId(), window, null);
+        if (selected == null) {
+            // Some apps expose only the window wrappers. An ordinary static page still
+            // exposes its content and should offer a single screenshot.
+            boolean pixelsOnly = onlyWindowContainers && visibleContainers >= 2 && seen < NODE_LIMIT &&
+                    FrameOverlap.maxGestureTravel(pixelViewport(window).height()) >= 32;
+            return new Target(w.getId(), window, null, List.of(), pixelsOnly);
+        }
         List<AccessibilityNodeInfo> parents = new ArrayList<>();
         for (Visit p = selected.visit().treeParent(); p != null; p = p.treeParent()) parents.add(p.node());
-        return new Target(w.getId(), window, selected.node(), List.copyOf(parents));
+        return new Target(w.getId(), window, selected.node(), List.copyOf(parents), false);
+    }
+
+    private static boolean isWindowContainer(AccessibilityNodeInfo node, Rect bounds, Rect window) {
+        return bounds.contains(window) && !node.isClickable() && !node.isScrollable() &&
+                TextUtils.isEmpty(node.getText()) && TextUtils.isEmpty(node.getContentDescription()) &&
+                (TextUtils.equals("android.view.ViewGroup", node.getClassName()) ||
+                        TextUtils.equals("android.widget.FrameLayout", node.getClassName()));
+    }
+
+    static Rect pixelViewport(Rect window) {
+        Rect area = new Rect(window);
+        area.inset(area.width() / 50, area.height() / 10);
+        return area;
     }
 
     /** Keeps the swipe length and moves its touch-down away from independently scrolling descendants. */
     PointF swipeStart(Rect bounds, float length, int padding) {
-        if (node == null || !node.refresh()) return null;
         PointF preferred = new PointF(bounds.exactCenterX(), swipeY(bounds));
+        if (pixelsOnly) return preferred;
+        if (node == null || !node.refresh()) return null;
         int xPadding = Math.min(padding, bounds.width() / 4);
         int yPadding = Math.min(padding, bounds.height() / 8);
         Region starts = new Region(bounds.left + xPadding,

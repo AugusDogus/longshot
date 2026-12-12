@@ -53,9 +53,16 @@ public final class CaptureService extends AccessibilityService {
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         if ((stage != Stage.READY && stage != Stage.SCROLLING && stage != Stage.READING) || target == null || motion == null || e.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-                e.getWindowId() != target.id() || target.node() == null) {
+                e.getWindowId() != target.id() || (target.node() == null && !target.pixelsOnly())) {
             if (BuildConfig.DEBUG && trace != null && e.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED)
                 trace.scroll(e, "ignored");
+            return;
+        }
+        if (target.pixelsOnly()) {
+            // Wait for any reported motion, but only pixels can measure this window.
+            motion.revision++;
+            lastScroll = SystemClock.uptimeMillis();
+            if (BuildConfig.DEBUG && trace != null) trace.scroll(e, "pixel_settling");
             return;
         }
         AccessibilityNodeInfo source = e.getSource();
@@ -234,7 +241,8 @@ public final class CaptureService extends AccessibilityService {
         target = Target.select(w);
         if (BuildConfig.DEBUG && trace != null)
             trace.event("window", "id", target.id(), "bounds", DebugTrace.bounds(target.window()),
-                    "targetClass", target.node() == null ? null : String.valueOf(target.node().getClassName()));
+                    "targetClass", target.node() == null ? null : String.valueOf(target.node().getClassName()),
+                    "pixelsOnly", target.pixelsOnly());
         motion = new ScrollMotion(getResources().getDisplayMetrics().density);
         previous = null;
         lastScroll = 0;
@@ -275,6 +283,7 @@ public final class CaptureService extends AccessibilityService {
         Integer remaining = motion.remaining();
         float end = remaining == null ? r.top + r.height() * 0.33f :
                 Math.max(r.top + r.height() * 0.33f, start - remaining - ViewConfiguration.get(this).getScaledTouchSlop());
+        if (target.pixelsOnly()) end = Math.max(end, start - FrameOverlap.maxGestureTravel(r.height()) + 1);
         float length = start - end;
         PointF touch = target.swipeStart(r, length, dp(16));
         if (touch == null) { finishStep("no_clear_swipe", "Couldn’t find a clear place to scroll. Save the captured portion."); return; }
@@ -333,7 +342,7 @@ public final class CaptureService extends AccessibilityService {
         if (count == 0 && settle > 0 && target.node() == null) target = Target.select(window);
         int revision = motion.revision;
         Viewport current = Viewport.read(target);
-        if (count == 0 && current == null && settle < 3) {
+        if (count == 0 && (current == null || target.pixelsOnly()) && settle < 3) {
             // Quick Tap can restore the window before its scrollable accessibility nodes are ready.
             target = new Target(target.id(), target.window(), null);
             if (BuildConfig.DEBUG && trace != null) trace.waitFor("waiting_for_target", 180, retry, settle);
@@ -343,7 +352,9 @@ public final class CaptureService extends AccessibilityService {
         Viewport.Evidence shift = previous == null || current == null ? Viewport.Missing.INSTANCE : previous.childDistance(current);
         int originShift = previous == null || current == null ? 0 : previous.bounds().top - current.bounds().top;
         boolean movedOrigin = originShift != 0;
-        ScrollMotion.Estimate estimate = motion.distance(shift, originShift, maxSwipeTravel);
+        boolean pixelsOnly = target.pixelsOnly();
+        ScrollMotion.Estimate estimate = pixelsOnly ? ScrollMotion.Estimate.gesture(maxSwipeTravel)
+                : motion.distance(shift, originShift, maxSwipeTravel);
         if (settle < 6 && shift instanceof Viewport.Distance) {
             // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
             // While children agree on a shift that the offsets contradict, give them time to catch up.
@@ -357,9 +368,9 @@ public final class CaptureService extends AccessibilityService {
             }
         }
         boolean canScroll = current != null && !motion.atReportedBottom() &&
-                Target.verticalScroll(target.node()) == Target.VerticalScroll.MORE;
+                (pixelsOnly || Target.verticalScroll(target.node()) == Target.VerticalScroll.MORE);
         boolean smallMotion = estimate != null && !estimate.exactOverlap() && estimate.high() < maxSwipeTravel * 0.75;
-        long stretchDelay = overscrollSettleDelay(current != null && (swipeCanReachEnd || !canScroll || smallMotion),
+        long stretchDelay = overscrollSettleDelay(current != null && (pixelsOnly || swipeCanReachEnd || !canScroll || smallMotion),
                 overscrollDeadline, SystemClock.uptimeMillis());
         if (stretchDelay > 0) {
             if (BuildConfig.DEBUG && trace != null) trace.waitFor("overscroll_settling", stretchDelay, retry, settle);
@@ -399,7 +410,7 @@ public final class CaptureService extends AccessibilityService {
                 worker.execute(() -> {
                     Frames.Result result;
                     boolean written = false;
-                    Integer distance;
+                    Integer distance, seamY;
                     try (buffer) {
                         Bitmap gpu = Bitmap.wrapHardwareBuffer(buffer, shot.getColorSpace());
                         if (gpu == null) throw new IOException("Android returned an unreadable screenshot.");
@@ -412,8 +423,10 @@ public final class CaptureService extends AccessibilityService {
                             aligned = Frames.alignWindow(image, area.window());
                             if (debug != null) written = debug.writeFrame(rawName, aligned);
                             Rect bounds = current == null ? null : current.bounds();
-                            distance = session.measure(aligned, area.window(), bounds, estimate);
-                            result = session.add(aligned, area.window(), bounds, distance, directory);
+                            var alignment = session.measure(aligned, area.window(), bounds, estimate);
+                            distance = alignment == null ? null : alignment.distance();
+                            seamY = alignment == null ? null : alignment.seamY();
+                            result = session.add(aligned, area.window(), bounds, distance, seamY, directory);
                         } finally {
                             if (aligned != image) aligned.recycle();
                             image.recycle();
@@ -422,7 +435,7 @@ public final class CaptureService extends AccessibilityService {
                         boolean rawWritten = written;
                         ui.post(() -> {
                             if (token != generation) return;
-                            if (debug != null) debug.frame(rawName, rawWritten, area.window(), current, null, "ERROR");
+                            if (debug != null) debug.frame(rawName, rawWritten, area.window(), current, null, null, "ERROR");
                             finishStep("frame_error", "Frame capture failed. " + e.getMessage());
                         });
                         return;
@@ -433,7 +446,7 @@ public final class CaptureService extends AccessibilityService {
                         if (token != generation) return;
                         if (debug != null) {
                             debug.measure(previous, current, shift, movedOrigin, distance);
-                            debug.frame(rawName, rawWritten, area.window(), current, distance, result.name());
+                            debug.frame(rawName, rawWritten, area.window(), current, distance, seamY, result.name());
                         }
                         if (result != Frames.Result.ADDED) { finishStep(result.name(), result.message); return; }
                         motion.confirmDistance(distance);

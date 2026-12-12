@@ -23,6 +23,31 @@ public class FramesTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
     private static final int WIDTH = 480, HEIGHT = 800, TOP = 64, FOOT = 30;
 
+    @Test public void usesTheVerifiedSeamInWindowCoordinates() throws Exception {
+        var first = Bitmap.createBitmap(20, 40, Bitmap.Config.ARGB_8888);
+        var next = Bitmap.createBitmap(20, 40, Bitmap.Config.ARGB_8888);
+        first.eraseColor(Color.BLUE);
+        next.eraseColor(Color.RED);
+        Rect window = new Rect(0, 100, 20, 140);
+        try (Frames frames = new Frames()) {
+            assertEquals(Frames.Result.ADDED, frames.add(first, window, window, null, temp.getRoot()));
+            assertEquals(Frames.Result.GAP, frames.add(next, window, window, 5, 136, temp.getRoot()));
+            assertEquals(Frames.Result.ADDED, frames.add(next, window, window, 5, 127, temp.getRoot()));
+            var stream = new ByteArrayOutputStream();
+            frames.output.writePng(stream);
+            byte[] png = stream.toByteArray();
+            Bitmap saved = BitmapFactory.decodeByteArray(png, 0, png.length);
+            try {
+                assertEquals(45, saved.getHeight());
+                assertEquals(Color.BLUE, saved.getPixel(10, 31));
+                assertEquals(Color.RED, saved.getPixel(10, 32));
+            } finally { saved.recycle(); }
+        } finally {
+            first.recycle();
+            next.recycle();
+        }
+    }
+
     @Test public void trimsBalancedWindowShadowsAndKeepsTheScrollArea() throws Exception {
         Bitmap padded = Bitmap.createBitmap(24, 28, Bitmap.Config.ARGB_8888);
         padded.eraseColor(Color.argb(32, 0, 0, 0));
@@ -72,7 +97,8 @@ public class FramesTest {
                 try {
                     int shift = offset - previous;
                     var estimate = shift == 0 ? null : ScrollMotion.Estimate.between(shift - 1, shift);
-                    Integer measured = frames.measure(view, window, viewport, estimate);
+                    var alignment = frames.measure(view, window, viewport, estimate);
+                    Integer measured = alignment == null ? null : alignment.distance();
                     assertEquals("Scroll offset " + offset, shift == 0 ? null : Integer.valueOf(shift), measured);
                     assertEquals(Frames.Result.ADDED, frames.add(view, window, viewport, measured, temp.getRoot()));
                 }

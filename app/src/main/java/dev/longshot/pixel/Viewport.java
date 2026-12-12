@@ -18,6 +18,7 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
     enum Conflict implements Evidence { INSTANCE }
 
     static Viewport read(Target target) {
+        if (target.pixelsOnly()) return new Viewport(Target.pixelViewport(target.window()), Map.of());
         AccessibilityNodeInfo root = target.node();
         if (root == null || !root.refresh()) return null;
         Rect bounds = new Rect();

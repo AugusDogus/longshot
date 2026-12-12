@@ -68,11 +68,12 @@ class Checker {
         int index(int x, int y) { return y * width + x; }
     }
 
-    record Frame(Image image, Box window, Box target) {
+    record Frame(Image image, Box window, Box target, Integer seamY) {
         static Frame read(Path folder, Map<?, ?> row) throws IOException {
             if (!Boolean.TRUE.equals(row.get("written"))) throw new IOException("Raw frame missing: " + row.get("file"));
             return new Frame(Image.read(folder.resolve((String) row.get("file"))),
-                    Box.from(row.get("window")), Box.from(row.get("target")));
+                    Box.from(row.get("window")), Box.from(row.get("target")),
+                    row.get("seamY") == null ? null : integer(row.get("seamY")));
         }
 
         int index(int x, int y) { return image.index(x - window.left, y - window.top); }
@@ -132,7 +133,8 @@ class Checker {
         int top = Math.max(nTop, pTop - low), bottom = Math.min(nBottom, pBottom - high);
         if (spliceBand) {
             int seamTop = Math.max(nTop, pTop - used), seamBottom = Math.min(nBottom, pBottom - used);
-            int center = seamTop + (seamBottom - seamTop) / 2;
+            int center = next.seamY == null ? seamTop + (seamBottom - seamTop) / 2 : next.seamY;
+            if (center < seamTop || center >= seamBottom) return new Seam(used, used, missing, missing);
             int radius = Math.min(128, (seamBottom - seamTop) / 4);
             top = Math.max(top, center - radius);
             bottom = Math.min(bottom, center + radius);
@@ -213,8 +215,9 @@ class Checker {
             } else {
                 int d = integer(row.get("distance"));
                 height += d;
-                if (spliceBand) overlap.add(seam(last, next, d).report(count));
-                Seam seam = seam(last, next, d, spliceBand);
+                boolean checkSplice = spliceBand || next.seamY != null;
+                if (checkSplice) overlap.add(seam(last, next, d).report(count));
+                Seam seam = seam(last, next, d, checkSplice);
                 seams.add(seam.report(count));
                 seamsPass &= seam.pass();
             }
@@ -234,7 +237,7 @@ class Checker {
         boolean pass = rawPass && count > 0 && (saved == null || sizePass) && seamsPass && !"fail".equals(endResult);
         return fields("pass", pass, "frames", count, "rawFrames", frames.size(), "rawPass", rawPass,
                 "stopReason", stop, "message", trace.get("message"), "seamResult", seamResult, "seams", seams,
-                "spliceBand", spliceBand, "fullOverlap", overlap, "bottomInset", bottomInset,
+                "spliceBand", spliceBand || !overlap.isEmpty(), "fullOverlap", overlap, "bottomInset", bottomInset,
                 "size", fields("pass", saved == null ? null : sizePass, "expectedWidth", width, "expectedHeight", height,
                         "width", saved == null ? null : saved.width, "height", saved == null ? null : saved.height),
                 "endResult", endResult, "endMean", finite(end.mean()), "endPixels", end.pixels);
@@ -263,7 +266,7 @@ class Checker {
             }
         }
         Box window = new Box(23, 48, 23 + width, 48 + height);
-        return new Frame(new Image(width, height, pixels), window, window);
+        return new Frame(new Image(width, height, pixels), window, window, null);
     }
 
     private static void selftest() {
@@ -273,7 +276,7 @@ class Checker {
             throw new AssertionError("Synthetic seam results: " + correct + ", " + wrong);
         if (!seam(first, next, 42, true).pass() || seam(first, next, 43, true).pass())
             throw new AssertionError("The splice check must also reject a one-pixel offset");
-        Frame flat = new Frame(new Image(31, 140, new int[31 * 140]), first.window, first.target);
+        Frame flat = new Frame(new Image(31, 140, new int[31 * 140]), first.window, first.target, null);
         if (seam(flat, flat, 42).pass()) throw new AssertionError("A fixed viewport supplied motion evidence");
         System.out.println(Json.write(fields("pass", true, "correct", correct.report(2), "wrong", wrong.report(2))));
         System.out.println("PASS self-test: correct seam passed, used 43 best 42 failed, fixed rows supplied no evidence.");

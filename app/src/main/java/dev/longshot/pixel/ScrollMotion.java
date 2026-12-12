@@ -23,6 +23,7 @@ final class ScrollMotion {
             return new Estimate(Math.min(first, second), Math.max(first, second), true, false);
         }
         static Estimate estimated(int low, int high) { return new Estimate(low, high, true, true); }
+        static Estimate gesture(int maxTravel) { return estimated(0, maxTravel); }
     }
 
     ScrollMotion() { this(1); }

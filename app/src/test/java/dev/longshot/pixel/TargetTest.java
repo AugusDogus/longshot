@@ -65,6 +65,26 @@ public class TargetTest {
         return Target.select(FakeTree.window(12, window, root));
     }
 
+    @Test public void usesVisiblePixelsWhenOnlyWindowContainersAreExposed() {
+        Rect window = new Rect(0, 0, 1080, 2400);
+        var root = FakeTree.node(window);
+        root.setClassName("android.widget.FrameLayout");
+        var container = FakeTree.child(root, FakeTree.node(window));
+        container.setClassName("android.view.ViewGroup");
+
+        var target = select(root, window);
+        assertTrue(target.pixelsOnly());
+        assertNull(target.node());
+        var viewport = Viewport.read(target);
+        assertEquals(new Rect(21, 240, 1059, 2160), viewport.bounds());
+        assertTrue(viewport.tops().isEmpty());
+        assertNotNull(target.swipeStart(viewport.bounds(), 720, 42));
+
+        FakeTree.child(container, FakeTree.label("A static page", new Rect(100, 200, 900, 280)));
+        assertFalse(select(root, window).pixelsOnly());
+        assertNull(Viewport.read(select(root, window)));
+    }
+
     @Test public void selectsTheListInsideASplitScreenWindowBelowTheScreenOrigin() {
         Rect window = new Rect(0, 1300, 1080, 2400);
         var root = FakeTree.node(window);

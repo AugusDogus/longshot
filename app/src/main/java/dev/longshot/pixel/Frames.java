@@ -19,7 +19,7 @@ final class Frames implements AutoCloseable {
     private Rect previousArea, previousWindow;
     private FrameOverlap.Sample previousSample;
 
-    Integer measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate) {
+    FrameOverlap.Alignment measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate) {
         FrameOverlap.Sample sample = null;
         if (area != null && !area.isEmpty() && window.contains(area) &&
                 window.height() == frame.getHeight() && window.width() == frame.getWidth()) {
@@ -30,12 +30,16 @@ final class Frames implements AutoCloseable {
         if (estimate != null && !estimate.checkPixels() && estimate.low() > 0 && previousArea != null &&
                 area != null && area.bottom - previousArea.bottom != area.top - previousArea.top)
             estimate = ScrollMotion.Estimate.between(estimate.low(), estimate.low());
-        Integer distance = FrameOverlap.distance(estimate, previousSample, sample);
+        FrameOverlap.Alignment alignment = FrameOverlap.align(estimate, previousSample, sample);
         previousSample = sample;
-        return distance;
+        return alignment;
     }
 
     Result add(Bitmap frame, Rect window, Rect area, Integer distance, File directory) throws IOException {
+        return add(frame, window, area, distance, null, directory);
+    }
+
+    Result add(Bitmap frame, Rect window, Rect area, Integer distance, Integer seamY, File directory) throws IOException {
         if (window.height() != frame.getHeight() || window.width() != frame.getWidth()) {
             // The initial screenshot can still be saved. A scaled window cannot use screen-pixel offsets.
             if (output != null) return Result.RESIZED;
@@ -54,7 +58,9 @@ final class Frames implements AutoCloseable {
             int top = Math.max(area.top, previousArea.top - distance);
             int bottom = Math.min(area.bottom, previousArea.bottom - distance);
             if (top >= bottom) return Result.GAP;
-            seam = top + (bottom - top) / 2 - window.top;
+            int join = seamY == null ? top + (bottom - top) / 2 : seamY;
+            if (join < top || join >= bottom) return Result.GAP;
+            seam = join - window.top;
             keep = output.height - height + seam + distance;
         }
         if (output == null) output = new CaptureFile(directory, frame.getWidth());

@@ -39,10 +39,43 @@ public class FrameOverlapTest {
         assertNull(FrameOverlap.distance(estimate, detailedFrame(0, true), detailedFrame(180, true)));
     }
 
+    @Test public void gestureOnlyCaptureStopsOnStillContentAndVerifiesForwardMovement() {
+        var oldFrame = detailedFrame(0, false);
+        var newFrame = detailedFrame(180, false);
+        var estimate = ScrollMotion.Estimate.gesture(200);
+        assertEquals(Integer.valueOf(180), FrameOverlap.distance(estimate, oldFrame, newFrame));
+        assertEquals(Integer.valueOf(0), FrameOverlap.distance(estimate, newFrame, newFrame));
+        assertNull(FrameOverlap.distance(estimate, newFrame, oldFrame));
+        assertNull(FrameOverlap.distance(ScrollMotion.Estimate.gesture(179), oldFrame, newFrame));
+        assertNull(FrameOverlap.distance(estimate, detailedFrame(0, true), detailedFrame(181, true)));
+    }
+
+    @Test public void gestureOnlyCaptureCanJoinBelowChangingContent() {
+        var before = detailedFrame(0, false);
+        var after = detailedFrame(180, false, 0, 200);
+        assertNull(FrameOverlap.distance(ScrollMotion.Estimate.estimated(1, 200), before, after));
+        var alignment = FrameOverlap.align(ScrollMotion.Estimate.gesture(200), before, after);
+        assertEquals(new FrameOverlap.Alignment(180, 392), alignment);
+    }
+
+    @Test public void gestureOnlyCaptureCanJoinWithAnIsolatedChangeAwayFromTheSeam() {
+        var before = detailedFrame(0, false);
+        var gesture = ScrollMotion.Estimate.gesture(200);
+        assertEquals(new FrameOverlap.Alignment(180, 379),
+                FrameOverlap.align(gesture, before, detailedFrame(180, false, 250, 251)));
+        assertNull(FrameOverlap.align(gesture, before, detailedFrame(180, false, 250, 259)));
+        assertNull(FrameOverlap.align(gesture, before, detailedFrame(180, false, 317, 318)));
+    }
+
     private static FrameOverlap.Sample detailedFrame(int shift, boolean repeating) {
+        return detailedFrame(shift, repeating, 0, 0);
+    }
+
+    private static FrameOverlap.Sample detailedFrame(int shift, boolean repeating, int changeStart, int changeEnd) {
         return FrameOverlap.sample((into, x, y, width, height) -> {
             for (int row = 0; row < height; row++) {
                 int contentRow = y + row + shift;
+                if (y + row >= changeStart && y + row < changeEnd) contentRow += 1000;
                 if (repeating) contentRow %= 30;
                 for (int column = 0; column < width; column++)
                     into[row * width + column] = 0xff000000 | ((contentRow * 512287 + column * 136289) & 0xffffff);

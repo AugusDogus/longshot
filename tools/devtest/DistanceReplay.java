@@ -44,8 +44,10 @@ final class DistanceReplay {
             frames.put(number(frame.get("step")), frame);
         }
         Map<Integer, Integer> measurements = new HashMap<>();
+        boolean pixelsOnly = false;
         for (int i = 0; i < events.size(); i++) {
             var event = (Map<?, ?>) events.get(i);
+            if ("window".equals(event.get("type"))) pixelsOnly = Boolean.TRUE.equals(event.get("pixelsOnly"));
             if ("measurement".equals(event.get("type"))) measurements.put(number(event.get("step")), i);
             if ("swipe".equals(event.get("type"))) frames.putIfAbsent(number(event.get("step")), Map.of());
         }
@@ -84,7 +86,8 @@ final class DistanceReplay {
             int originShift = measurement.get("previousTarget") instanceof List<?> previousTarget &&
                     measurement.get("target") instanceof List<?> target
                     ? number(previousTarget.get(1)) - number(target.get(1)) : 0;
-            var estimate = motion.distance(evidence, originShift, swipeLength + 1);
+            var estimate = pixelsOnly && swipeLength > 0 ? ScrollMotion.Estimate.gesture(swipeLength + 1)
+                    : motion.distance(evidence, originShift, swipeLength + 1);
             String interval = estimate != null && estimate.checkPixels() ? estimate.low() + ".." + estimate.high() : "-";
             motion.checkpoint(old == null ? null : number(old));
             if (!Boolean.TRUE.equals(frame.get("written")) ||
@@ -108,7 +111,8 @@ final class DistanceReplay {
             var nextSample = sample(next);
             if (portrait && nextSample != null) sampleTimes.add(System.nanoTime() - start);
             start = System.nanoTime();
-            Integer chosen = previous == null ? null : FrameOverlap.distance(estimate, previousSample, nextSample);
+            var alignment = previous == null ? null : FrameOverlap.align(estimate, previousSample, nextSample);
+            Integer chosen = alignment == null ? null : alignment.distance();
             if (portrait && previousSample != null && nextSample != null && estimate != null && estimate.checkPixels())
                 checkTimes.add(System.nanoTime() - start);
             int anchor = evidence instanceof Viewport.Distance shift ? shift.pixels() : 0;
@@ -118,15 +122,18 @@ final class DistanceReplay {
                     ? best(previous, next, number(old))
                     : best(previous, next, anchor, selectedDelta, offsetBefore >= 0 ? latestOffset - offsetBefore : 0,
                             swipeLength, chosen == null ? 0 : chosen, 1);
-            Checker.Seam local = chosen != null && chosen > 0 && estimate != null && estimate.checkPixels() && previous != null
-                    ? Checker.seam(previous, next, chosen, true) : null;
+            Checker.Seam local = null;
+            if (alignment != null && chosen > 0 && estimate != null && estimate.checkPixels() && previous != null) {
+                var splice = new Checker.Frame(next.image(), next.window(), next.target(), alignment.seamY());
+                local = Checker.seam(previous, splice, chosen, true);
+            }
             String change = previous == null ? "initial_frame" : "unchanged";
             if (previous != null) {
                 joins++;
-                if (chosen == null && old != null) {
+                if ((chosen == null || chosen == 0) && old != null && number(old) > 0) {
                     change = "stopped";
                     saferStops++;
-                } else if (chosen != null && (old == null || chosen != number(old))) {
+                } else if (chosen != null && chosen > 0 && (old == null || chosen != number(old))) {
                     if (check == null || chosen != check.best() || local == null || chosen != local.best()) {
                         change = "regression";
                         regressions++;

@@ -128,10 +128,10 @@ final class DebugTrace {
         }
     }
 
-    void frame(String name, boolean written, Rect window, Viewport viewport, Integer distance, String result) {
+    void frame(String name, boolean written, Rect window, Viewport viewport, Integer distance, Integer seamY, String result) {
         JSONObject data = fields("file", name, "written", written, "window", bounds(window),
                 "target", viewport == null ? null : bounds(viewport.bounds()), "distance", distance,
-                "result", result, "step", step);
+                "seamY", seamY, "result", result, "step", step);
         frames.put(data);
         Log.i(TAG, data.toString());
         flush();

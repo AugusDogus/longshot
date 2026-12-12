@@ -21,7 +21,7 @@ The setup video uses an Android emulator to demonstrate the Quick Tap settings a
 
 ## Capture limits
 
-Longshot captures the selected app window, including pinned content. Android blocks screenshots of protected windows. To extend the image, the app needs an accessible vertical scroll area and a measurable scroll distance. If a custom view or independently scrolling pane stops reporting movement, you can save the portion already captured. The working image limit is 192 MiB of RGB scanlines.
+Longshot captures the selected app window, including pinned content. Android blocks screenshots of protected windows. Longshot measures vertical movement using the app's accessibility data. When an app exposes only window containers, Longshot can extend the capture if it finds a unique, exact overlap after a swipe. If it cannot verify the movement, you can save the portion already captured. The working image limit is 192 MiB of RGB scanlines.
 
 ## Build
 
