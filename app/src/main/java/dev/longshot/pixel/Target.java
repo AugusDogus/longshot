@@ -151,8 +151,12 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         return area;
     }
 
+    boolean webView() {
+        return node != null && TextUtils.equals("android.webkit.WebView", node.getClassName());
+    }
+
     AccessibilityNodeInfo webContentBelow(Rect viewport, int rounding, int maxTravel) {
-        if (node == null || !TextUtils.equals("android.webkit.WebView", node.getClassName())) return null;
+        if (!webView()) return null;
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         queue.add(node);
         Rect bounds = new Rect();

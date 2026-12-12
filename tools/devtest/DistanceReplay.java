@@ -44,10 +44,13 @@ final class DistanceReplay {
             frames.put(number(frame.get("step")), frame);
         }
         Map<Integer, Integer> measurements = new HashMap<>();
-        boolean pixelsOnly = false;
+        boolean pixelsOnly = false, webView = false;
         for (int i = 0; i < events.size(); i++) {
             var event = (Map<?, ?>) events.get(i);
-            if ("window".equals(event.get("type"))) pixelsOnly = Boolean.TRUE.equals(event.get("pixelsOnly"));
+            if ("window".equals(event.get("type"))) {
+                pixelsOnly = Boolean.TRUE.equals(event.get("pixelsOnly"));
+                webView = "android.webkit.WebView".equals(event.get("targetClass"));
+            }
             if ("measurement".equals(event.get("type"))) measurements.put(number(event.get("step")), i);
             if ("swipe".equals(event.get("type")) || "reveal_web_content".equals(event.get("type")))
                 frames.putIfAbsent(number(event.get("step")), Map.of());
@@ -111,10 +114,11 @@ final class DistanceReplay {
             Checker.Frame next = Checker.Frame.read(run, frame);
             boolean portrait = next.image().width() == 1080 && next.image().height() == 2400;
             long start = System.nanoTime();
-            var nextSample = sample(next);
+            var nextSample = sample(next, webView);
             if (portrait && nextSample != null) sampleTimes.add(System.nanoTime() - start);
             start = System.nanoTime();
-            var alignment = previous == null ? null : FrameOverlap.align(estimate, previousSample, nextSample);
+            var alignment = previous == null ? null : webView ? FrameOverlap.alignWeb(estimate, previousSample, nextSample)
+                    : FrameOverlap.align(estimate, previousSample, nextSample);
             Integer chosen = alignment == null ? null : alignment.distance();
             if (portrait && previousSample != null && nextSample != null && estimate != null && estimate.checkPixels())
                 checkTimes.add(System.nanoTime() - start);
@@ -126,9 +130,13 @@ final class DistanceReplay {
                     : best(previous, next, anchor, selectedDelta, offsetBefore >= 0 ? latestOffset - offsetBefore : 0,
                             swipeLength, chosen == null ? 0 : chosen, 1);
             Checker.Seam local = null;
-            if (alignment != null && chosen > 0 && estimate != null && estimate.checkPixels() && previous != null) {
+            boolean shortWebSplice = webView && alignment != null && alignment.seamY() != null &&
+                    next.target().bottom() - next.target().top() < 768 &&
+                    next.target().right() - next.target().left() > next.target().bottom() - next.target().top();
+            if (alignment != null && chosen > 0 && estimate != null && (estimate.checkPixels() || shortWebSplice) &&
+                    previous != null) {
                 var splice = new Checker.Frame(next.image(), next.window(), next.target(), alignment.seamY());
-                local = Checker.seam(previous, splice, chosen, true);
+                local = Checker.seam(previous, splice, chosen, true, webView);
             }
             String change = previous == null ? "initial_frame" : "unchanged";
             if (previous != null) {
@@ -137,7 +145,9 @@ final class DistanceReplay {
                     change = "stopped";
                     saferStops++;
                 } else if (chosen != null && chosen > 0 && (old == null || chosen != number(old))) {
-                    if (check == null || chosen != check.best() || local == null || chosen != local.best()) {
+                    // A pinned header can dominate the full overlap in a short WebView.
+                    if ((!shortWebSplice && (check == null || chosen != check.best())) ||
+                            local == null || chosen != local.best()) {
                         change = "regression";
                         regressions++;
                     } else if (local.optimal().mean() > 3.0) {
@@ -200,16 +210,19 @@ final class DistanceReplay {
         return result;
     }
 
-    private static FrameOverlap.Sample sample(Checker.Frame frame) {
+    private static FrameOverlap.Sample sample(Checker.Frame frame, boolean webView) {
         Checker.Box area = frame.target(), window = frame.window();
         if (!frame.unscaled() || area == null || area.left() >= area.right() || area.top() >= area.bottom()
                 || area.left() < window.left() || area.right() > window.right()
                 || area.top() < window.top() || area.bottom() > window.bottom()) return null;
         var image = frame.image();
-        return FrameOverlap.sample((dst, x, y, w, h) -> {
+        FrameOverlap.Pixels pixels = (dst, x, y, w, h) -> {
             for (int row = 0; row < h; row++)
                 System.arraycopy(image.pixels(), image.index(x, y + row), dst, row * w, w);
-        }, area.left(), area.top(), area.right(), area.bottom(), window.left(), window.top());
+        };
+        return webView ? FrameOverlap.sampleWeb(pixels, area.left(), area.top(), area.right(), area.bottom(),
+                window.left(), window.top()) : FrameOverlap.sample(pixels, area.left(), area.top(), area.right(),
+                area.bottom(), window.left(), window.top());
     }
 
     private static Checker.Seam best(Checker.Frame before, Checker.Frame after, int... centers) {

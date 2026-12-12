@@ -109,6 +109,10 @@ class Checker {
     }
 
     static Seam seam(Frame previous, Frame next, int used, boolean spliceBand) {
+        return seam(previous, next, used, spliceBand, false);
+    }
+
+    static Seam seam(Frame previous, Frame next, int used, boolean spliceBand, boolean webView) {
         Score missing = new Score(0, 0);
         if (previous.target == null || next.target == null || !previous.unscaled() || !next.unscaled()
                 || used <= 0 || used >= previous.image.height) return new Seam(used, used, missing, missing);
@@ -117,6 +121,13 @@ class Checker {
         int right = Math.min(Math.min(p.right, n.right), Math.min(pw.right, nw.right));
         int pTop = Math.max(p.top, pw.top), pBottom = Math.min(p.bottom, pw.bottom);
         int nTop = Math.max(n.top, nw.top), nBottom = Math.min(n.bottom, nw.bottom);
+        boolean shortWebSplice = spliceBand && next.seamY != null && webView &&
+                n.bottom - n.top < 768 && n.right - n.left > n.bottom - n.top;
+        if (shortWebSplice) {
+            int gutter = (n.right - n.left) / 50;
+            left = Math.max(left, n.left + gutter);
+            right = Math.min(right, n.right - gutter);
+        }
         if (left >= right) return new Seam(used, used, missing, missing);
 
         // Same-position rows carry no motion evidence. Mark them before evaluating any offsets.
@@ -135,7 +146,7 @@ class Checker {
             int seamTop = Math.max(nTop, pTop - used), seamBottom = Math.min(nBottom, pBottom - used);
             int center = next.seamY == null ? seamTop + (seamBottom - seamTop) / 2 : next.seamY;
             if (center < seamTop || center >= seamBottom) return new Seam(used, used, missing, missing);
-            int radius = Math.min(128, (seamBottom - seamTop) / 4);
+            int radius = Math.min(shortWebSplice ? 64 : 128, (seamBottom - seamTop) / 4);
             top = Math.max(top, center - radius);
             bottom = Math.min(bottom, center + radius);
         }
@@ -196,6 +207,9 @@ class Checker {
     private static Map<String, Object> check(Path dir, Path savedPath, Path bottomPath, boolean spliceBand,
                                              int bottomInset) throws IOException {
         var trace = (Map<?, ?>) new Json(Files.readString(dir.resolve("trace.json"))).parse();
+        boolean webView = ((List<?>) trace.get("events")).stream().map(item -> (Map<?, ?>) item)
+                .anyMatch(event -> "window".equals(event.get("type")) &&
+                        "android.webkit.WebView".equals(event.get("targetClass")));
         var frames = (List<?>) trace.get("frames");
         var seams = new ArrayList<Map<String, Object>>();
         var overlap = new ArrayList<Map<String, Object>>();
@@ -217,7 +231,7 @@ class Checker {
                 height += d;
                 boolean checkSplice = spliceBand || next.seamY != null;
                 if (checkSplice) overlap.add(seam(last, next, d).report(count));
-                Seam seam = seam(last, next, d, checkSplice);
+                Seam seam = seam(last, next, d, checkSplice, webView);
                 seams.add(seam.report(count));
                 seamsPass &= seam.pass();
             }

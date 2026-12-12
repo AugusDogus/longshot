@@ -4,6 +4,27 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class FrameOverlapTest {
+    @Test public void shortWebViewportFindsTheMovingBandBelowPinnedChromeAndBesideTheScrollbar() {
+        var before = shortWebFrame(0);
+        var after = shortWebFrame(224);
+        var result = FrameOverlap.alignWeb(ScrollMotion.Estimate.between(219, 224), before, after);
+        assertEquals(new FrameOverlap.Alignment(224, 212), result);
+        assertNull(FrameOverlap.alignWeb(ScrollMotion.Estimate.between(216, 220), before, after));
+    }
+
+    private static FrameOverlap.Sample shortWebFrame(int offset) {
+        return FrameOverlap.sampleWeb((out, x, y, width, height) -> {
+            for (int row = 0; row < height; row++) {
+                int screenRow = y + row;
+                int contentRow = screenRow < 144 ? -screenRow : screenRow + offset;
+                for (int col = 0; col < width; col++) {
+                    int screenCol = x + col;
+                    out[row * width + col] = screenCol >= 995 ? offset :
+                            0xff000000 | ((contentRow * 512287 + screenCol * 136289) & 0xffffff);
+                }
+            }
+        }, 0, 0, 1000, 649, 0, 0);
+    }
     @Test public void closeDisagreementCanResolveToEitherSourceWithPinnedRows() {
         var estimate = ScrollMotion.Estimate.between(69, 71);
         var first = frame(0, 300, 0, false);

@@ -9,6 +9,7 @@ final class FrameOverlap {
     private static final int MAX_WINDOW = 8;
     private static final int HALF_EXACT_BAND = 192, EXACT_BAND = 2 * HALF_EXACT_BAND;
     private static final int GESTURE_SEAM_RADIUS = 128, MAX_GESTURE_BAND_DIFFERENCES = 8;
+    private static final int SHORT_WEB_BAND = 128;
     private static final double MAX_ERROR = 3.0, MIN_MARGIN = 0.3, MAX_ERROR_RATIO = 0.6;
 
     interface Pixels {
@@ -48,6 +49,12 @@ final class FrameOverlap {
             }
         }
         return new Sample(left, top, right, bottom, columns, rgb, rowHashes, detailedRows);
+    }
+
+    static Sample sampleWeb(Pixels image, int left, int top, int right, int bottom, int windowX, int windowY) {
+        // The scrollbar fades over the seam in short WebViews.
+        int gutter = shortWebViewport(right - left, bottom - top) ? (right - left) / 50 : 0;
+        return sample(image, left + gutter, top, right - gutter, bottom, windowX, windowY);
     }
 
     static Integer distance(ScrollMotion.Estimate estimate, Sample before, Sample after) {
@@ -125,23 +132,47 @@ final class FrameOverlap {
 
     static int maxGestureTravel(int height) { return height - EXACT_BAND; }
 
+    static int maxWebTravel(int width, int height) {
+        return height - (shortWebViewport(width, height) ? SHORT_WEB_BAND : EXACT_BAND);
+    }
+
+    private static boolean shortWebViewport(int width, int height) {
+        return width > height && height < 2 * EXACT_BAND;
+    }
+
     private static Alignment gestureAlignment(int maxTravel, Sample before, Sample after) {
-        if (maxTravel <= 0 || before == null || after == null || before.left != after.left ||
+        return findBand(0, maxTravel, EXACT_BAND, before, after);
+    }
+
+    static Alignment alignWeb(ScrollMotion.Estimate estimate, Sample before, Sample after) {
+        if (estimate == null || before == null || after == null ||
+                !shortWebViewport(after.right - after.left, after.bottom - after.top))
+            return align(estimate, before, after);
+        if (estimate.high() == 0) return new Alignment(0, null);
+        // Web offsets and accessible row positions are independently rounded.
+        int low = estimate.low() == 0 ? 0 : Math.max(1, estimate.low() - 3);
+        int high = estimate.high() + Math.min(3, Integer.MAX_VALUE - estimate.high());
+        return findBand(low, high, SHORT_WEB_BAND, before, after);
+    }
+
+    private static Alignment findBand(int low, int high, int band, Sample before, Sample after) {
+        if (high <= 0 || before == null || after == null || before.left != after.left ||
                 before.right != after.right) return null;
-        int beforeLimit = maxGestureTravel(before.bottom - before.top);
-        int afterLimit = maxGestureTravel(after.bottom - after.top);
+        int beforeLimit = before.rowHashes.length - band;
+        int afterLimit = after.rowHashes.length - band;
         if (beforeLimit < 0 || afterLimit < 0) return null;
         // An unchanged viewport cannot extend the image. The existing capture is still valid.
         int sharedTop = Math.max(before.top, after.top), sharedBottom = Math.min(before.bottom, after.bottom);
         int inset = (sharedBottom - sharedTop) / 4;
-        if (sharedBottom - sharedTop >= EXACT_BAND &&
+        if (low == 0 && sharedBottom - sharedTop >= band &&
                 Arrays.equals(before.rowHashes, sharedTop + inset - before.top, sharedBottom - inset - before.top,
                         after.rowHashes, sharedTop + inset - after.top, sharedBottom - inset - after.top))
             return new Alignment(0, null);
 
         int height = after.rowHashes.length;
-        boolean[] detail = new boolean[height - HALF_EXACT_BAND + 1];
-        for (int row = 0; row < detail.length; row++) detail[row] = detailed(after, row);
+        int detailLength = band == EXACT_BAND ? HALF_EXACT_BAND : band;
+        boolean[] detail = new boolean[height - detailLength + 1];
+        for (int row = 0; row < detail.length; row++) detail[row] = detailed(after, row, detailLength);
         int[] differences = new int[height + 1];
         Alignment winner = null;
         // Search for competing matches even outside the gesture range, but only accept
@@ -150,33 +181,38 @@ final class FrameOverlap {
             // The row arrays can have different screen origins when browser controls settle.
             int distance = shift + before.top - after.top;
             if (distance == 0) continue;
-            int start = matchingBand(before, after, shift, detail, differences);
+            int start = matchingBand(before, after, shift, detail, differences, band);
             if (start < 0) continue;
-            int center = start + HALF_EXACT_BAND;
-            if (winner != null || distance < 0 || distance > maxTravel || repeated(before, start + shift) ||
-                    repeated(after, start) || !exactPixels(before, center - GESTURE_SEAM_RADIUS + shift,
-                            after, center - GESTURE_SEAM_RADIUS, 2 * GESTURE_SEAM_RADIUS)) return null;
+            int center = start + band / 2;
+            int radius = Math.min(band / 2, GESTURE_SEAM_RADIUS);
+            if (winner != null || distance < Math.max(1, low) || distance > high ||
+                    repeated(before, start + shift, band) || repeated(after, start, band) ||
+                    !exactPixels(before, center - radius + shift, after, center - radius, 2 * radius)) return null;
             winner = new Alignment(distance, after.top + center);
         }
         return winner;
     }
 
     /** Finds a stable band with an exact join and at most a few changed rows away from it. */
-    private static int matchingBand(Sample before, Sample after, int shift, boolean[] detail, int[] differences) {
+    private static int matchingBand(Sample before, Sample after, int shift, boolean[] detail, int[] differences, int band) {
         int top = Math.max(0, -shift), bottom = Math.min(after.rowHashes.length, before.rowHashes.length - shift);
         int middle = top + (bottom - top) / 2;
-        int bestStart = -1, bestDifference = MAX_GESTURE_BAND_DIFFERENCES, bestDistance = Integer.MAX_VALUE;
+        boolean longBand = band == EXACT_BAND;
+        int radius = Math.min(band / 2, GESTURE_SEAM_RADIUS);
+        int bestStart = -1, bestDifference = longBand ? MAX_GESTURE_BAND_DIFFERENCES : 0;
+        int bestDistance = Integer.MAX_VALUE;
         differences[top] = 0;
         for (int row = top; row < bottom; row++) {
             differences[row + 1] = differences[row] + (before.rowHashes[row + shift] == after.rowHashes[row] ? 0 : 1);
-            int start = row + 1 - EXACT_BAND;
+            int start = row + 1 - band;
             if (start < top) continue;
             int changed = differences[row + 1] - differences[start];
             if (changed > bestDifference) continue;
-            int center = start + HALF_EXACT_BAND;
+            int center = start + band / 2;
             int distance = Math.abs(center - middle);
-            if ((changed == bestDifference && distance >= bestDistance) || !detail[start] || !detail[center] ||
-                    differences[center - GESTURE_SEAM_RADIUS] != differences[center + GESTURE_SEAM_RADIUS]) continue;
+            if ((changed == bestDifference && distance >= bestDistance) || !detail[start] ||
+                    (longBand && !detail[center]) ||
+                    differences[center - radius] != differences[center + radius]) continue;
             if (changed == 0 && distance == 0) return start;
             bestStart = start;
             bestDifference = changed;
@@ -194,14 +230,15 @@ final class FrameOverlap {
         for (int shift = -limit; shift <= limit; shift++) {
             int start = (limit - Math.abs(shift)) / 2;
             int oldRow = start + Math.max(shift, 0), newRow = start + Math.max(-shift, 0);
-            if (!matchingRows(before, oldRow, after, newRow) || !detailed(after, newRow) ||
-                    !detailed(after, newRow + HALF_EXACT_BAND)) continue;
+            if (!matchingRows(before, oldRow, after, newRow, EXACT_BAND) ||
+                    !detailed(after, newRow, HALF_EXACT_BAND) ||
+                    !detailed(after, newRow + HALF_EXACT_BAND, HALF_EXACT_BAND)) continue;
             if (winner != 0 || shift < estimate.low() || shift > estimate.high()) return null;
             winner = shift;
             oldStart = oldRow;
             newStart = newRow;
         }
-        if (winner == 0 || repeated(before, oldStart) || repeated(after, newStart)) return null;
+        if (winner == 0 || repeated(before, oldStart, EXACT_BAND) || repeated(after, newStart, EXACT_BAND)) return null;
         return exactPixels(before, oldStart, after, newStart, EXACT_BAND) ? winner : null;
     }
 
@@ -211,20 +248,20 @@ final class FrameOverlap {
                 after.rgb, newStart * columns, (newStart + rows) * columns);
     }
 
-    private static boolean matchingRows(Sample a, int first, Sample b, int second) {
-        return Arrays.equals(a.rowHashes, first, first + EXACT_BAND, b.rowHashes, second, second + EXACT_BAND);
+    private static boolean matchingRows(Sample a, int first, Sample b, int second, int rows) {
+        return Arrays.equals(a.rowHashes, first, first + rows, b.rowHashes, second, second + rows);
     }
 
-    private static boolean repeated(Sample sample, int start) {
-        for (int row = 0; row <= sample.rowHashes.length - EXACT_BAND; row++) {
-            if (row != start && matchingRows(sample, start, sample, row)) return true;
+    private static boolean repeated(Sample sample, int start, int rows) {
+        for (int row = 0; row <= sample.rowHashes.length - rows; row++) {
+            if (row != start && matchingRows(sample, start, sample, row, rows)) return true;
         }
         return false;
     }
 
-    private static boolean detailed(Sample sample, int start) {
+    private static boolean detailed(Sample sample, int start, int rows) {
         var distinct = new HashSet<Long>();
-        for (int row = start; row < start + HALF_EXACT_BAND; row++) {
+        for (int row = start; row < start + rows; row++) {
             if (sample.detailedRows[row] && distinct.add(sample.rowHashes[row]) && distinct.size() >= 16) return true;
         }
         return false;

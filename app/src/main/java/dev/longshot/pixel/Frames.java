@@ -20,17 +20,24 @@ final class Frames implements AutoCloseable {
     private FrameOverlap.Sample previousSample;
 
     FrameOverlap.Alignment measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate) {
+        return measure(frame, window, area, estimate, false);
+    }
+
+    FrameOverlap.Alignment measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate, boolean webView) {
         FrameOverlap.Sample sample = null;
         if (area != null && !area.isEmpty() && window.contains(area) &&
                 window.height() == frame.getHeight() && window.width() == frame.getWidth()) {
-            sample = FrameOverlap.sample((into, x, y, width, height) ->
-                    frame.getPixels(into, 0, width, x, y, width, height),
-                    area.left, area.top, area.right, area.bottom, window.left, window.top);
+            FrameOverlap.Pixels pixels = (into, x, y, width, height) ->
+                    frame.getPixels(into, 0, width, x, y, width, height);
+            sample = webView ? FrameOverlap.sampleWeb(pixels, area.left, area.top, area.right, area.bottom,
+                    window.left, window.top) : FrameOverlap.sample(pixels, area.left, area.top, area.right,
+                    area.bottom, window.left, window.top);
         }
         if (estimate != null && !estimate.checkPixels() && estimate.low() > 0 && previousArea != null &&
                 area != null && area.bottom - previousArea.bottom != area.top - previousArea.top)
             estimate = ScrollMotion.Estimate.between(estimate.low(), estimate.low());
-        FrameOverlap.Alignment alignment = FrameOverlap.align(estimate, previousSample, sample);
+        FrameOverlap.Alignment alignment = webView ? FrameOverlap.alignWeb(estimate, previousSample, sample)
+                : FrameOverlap.align(estimate, previousSample, sample);
         previousSample = sample;
         return alignment;
     }

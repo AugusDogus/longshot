@@ -343,7 +343,7 @@ public final class CaptureService extends AccessibilityService {
     }
 
     private void revealWebContent(AccessibilityNodeInfo content, Rect bounds) {
-        maxSwipeTravel = FrameOverlap.maxGestureTravel(bounds.height());
+        maxSwipeTravel = FrameOverlap.maxWebTravel(bounds.width(), bounds.height());
         overscrollDeadline = 0;
         swipeCanReachEnd = false;
         show(Stage.READING);
@@ -408,7 +408,8 @@ public final class CaptureService extends AccessibilityService {
             return;
         }
         AccessibilityNodeInfo nextWebContent = current == null || !atReportedEnd ? null :
-                target.webContentBelow(current.bounds(), dp(3), FrameOverlap.maxGestureTravel(current.bounds().height()));
+                target.webContentBelow(current.bounds(), dp(3),
+                        FrameOverlap.maxWebTravel(current.bounds().width(), current.bounds().height()));
         takeScreenshotOfWindow(target.id(), getMainExecutor(), new TakeScreenshotCallback() {
             @Override public void onFailure(int reason) {
                 if (token != generation) return;
@@ -439,6 +440,7 @@ public final class CaptureService extends AccessibilityService {
                 motion.checkpoint();
                 Frames session = frames;
                 Target area = target;
+                boolean webView = area.webView();
                 worker.execute(() -> {
                     Frames.Result result;
                     boolean written = false;
@@ -455,7 +457,7 @@ public final class CaptureService extends AccessibilityService {
                             aligned = Frames.alignWindow(image, area.window());
                             if (debug != null) written = debug.writeFrame(rawName, aligned);
                             Rect bounds = current == null ? null : current.bounds();
-                            var alignment = session.measure(aligned, area.window(), bounds, estimate);
+                            var alignment = session.measure(aligned, area.window(), bounds, estimate, webView);
                             distance = alignment == null ? null : alignment.distance();
                             seamY = alignment == null ? null : alignment.seamY();
                             result = session.add(aligned, area.window(), bounds, distance, seamY, directory);
