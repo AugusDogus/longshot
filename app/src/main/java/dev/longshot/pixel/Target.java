@@ -151,18 +151,37 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         return area;
     }
 
-    /** Keeps the swipe length and moves its touch-down away from independently scrolling descendants. */
-    PointF swipeStart(Rect bounds, float length, int padding) {
+    static List<Rect> pictureInPictureAbove(AccessibilityWindowInfo target, List<AccessibilityWindowInfo> windows) {
+        List<Rect> blocked = new ArrayList<>();
+        for (AccessibilityWindowInfo window : windows) {
+            if (!window.isInPictureInPictureMode() || window.getDisplayId() != target.getDisplayId() ||
+                    window.getLayer() <= target.getLayer()) continue;
+            Rect bounds = new Rect();
+            window.getBoundsInScreen(bounds);
+            if (!bounds.isEmpty()) blocked.add(bounds);
+        }
+        return blocked;
+    }
+
+    /** Keeps the swipe length while avoiding other scroll areas and floating windows. */
+    PointF swipeStart(Rect bounds, float length, int padding, List<Rect> floatingWindows) {
         PointF preferred = new PointF(bounds.exactCenterX(), swipeY(bounds));
-        if (pixelsOnly) return preferred;
-        if (node == null || !node.refresh()) return null;
+        if (!pixelsOnly && (node == null || !node.refresh())) return null;
         int xPadding = Math.min(padding, bounds.width() / 4);
         int yPadding = Math.min(padding, bounds.height() / 8);
+        int travel = (int) Math.ceil(length) + 1; // Include the release at the end of the swipe.
         Region starts = new Region(bounds.left + xPadding,
-                bounds.top + yPadding + (int) Math.ceil(length) + 1,
+                bounds.top + yPadding + travel,
                 bounds.right - xPadding, bounds.bottom - yPadding);
+        for (Rect floating : floatingWindows) {
+            Rect blocked = new Rect(floating);
+            blocked.inset(-xPadding, -yPadding);
+            // A start below the floating window is blocked if the upward path crosses it.
+            blocked.bottom += travel;
+            starts.op(blocked, Region.Op.DIFFERENCE);
+        }
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-        queue.add(node);
+        if (node != null) queue.add(node);
         for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
             AccessibilityNodeInfo n = queue.remove();
             if (n != node && !n.isVisibleToUser()) continue;

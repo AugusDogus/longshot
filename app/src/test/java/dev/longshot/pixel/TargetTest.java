@@ -78,7 +78,7 @@ public class TargetTest {
         var viewport = Viewport.read(target);
         assertEquals(new Rect(21, 240, 1059, 2160), viewport.bounds());
         assertTrue(viewport.tops().isEmpty());
-        assertNotNull(target.swipeStart(viewport.bounds(), 720, 42));
+        assertNotNull(target.swipeStart(viewport.bounds(), 720, 42, List.of()));
 
         FakeTree.child(container, FakeTree.label("A static page", new Rect(100, 200, 900, 280)));
         assertFalse(select(root, window).pixelsOnly());
@@ -230,7 +230,7 @@ public class TargetTest {
         var pane = FakeTree.child(root, FakeTree.node(overlay, ACTION_SCROLL_DOWN));
         Target target = Target.select(FakeTree.window(12, window, root));
         assertEquals(pane, target.node());
-        assertEquals(new PointF(540, Target.swipeY(overlay)), target.swipeStart(overlay, 30, 42));
+        assertEquals(new PointF(540, Target.swipeY(overlay)), target.swipeStart(overlay, 30, 42, List.of()));
     }
 
     @Test public void startsTheChromeFixtureSwipeOnThePageOutsideTheInnerBox() {
@@ -242,7 +242,7 @@ public class TargetTest {
         Target target = Target.select(FakeTree.window(12, window, page));
         assertEquals(page, target.node());
         assertTrue(box.contains(540, Math.round(Target.swipeY(pageBounds))));
-        PointF start = target.swipeStart(pageBounds, 781.28f, 42);
+        PointF start = target.swipeStart(pageBounds, 781.28f, 42, List.of());
         assertEquals(540, start.x, 0);
         assertEquals(2194, start.y, 0);
         assertTrue(start.y - 781.28f - 1 > pageBounds.top);
@@ -254,8 +254,23 @@ public class TargetTest {
         var box = FakeTree.child(page, FakeTree.node(new Rect(0, 1450, 1080, 1900), ACTION_SCROLL_DOWN));
         Target target = Target.select(FakeTree.window(12, bounds, page));
         assertEquals(page, target.node());
-        assertTrue(target.swipeStart(bounds, 912, 42).y > 1900);
+        assertTrue(target.swipeStart(bounds, 912, 42, List.of()).y > 1900);
         box.setBoundsInScreen(bounds);
-        assertNull(target.swipeStart(bounds, 912, 42));
+        assertNull(target.swipeStart(bounds, 912, 42, List.of()));
+    }
+
+    @Test public void avoidsFloatingWindowsAlongTheEntireSwipe() {
+        Rect window = new Rect(0, 0, 1080, 2400);
+        Rect bounds = new Rect(0, 357, 1080, 2337);
+        var target = select(FakeTree.node(bounds, ACTION_SCROLL_DOWN), window);
+        Rect pip = new Rect(440, 1483, 1038, 1819);
+        assertEquals(397, target.swipeStart(bounds, 752, 42, List.of(pip)).x, 0);
+
+        // The usual touch-down is below this window, but the swipe would cross it.
+        pip.set(440, 1280, 1038, 1616);
+        assertEquals(397, target.swipeStart(bounds, 752, 42, List.of(pip)).x, 0);
+
+        pip.offset(0, 1000);
+        assertEquals(new PointF(540, Target.swipeY(bounds)), target.swipeStart(bounds, 752, 42, List.of(pip)));
     }
 }

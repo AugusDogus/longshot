@@ -273,7 +273,8 @@ public final class CaptureService extends AccessibilityService {
     private void step() {
         if (stage != Stage.READY) return;
         if (BuildConfig.DEBUG && trace != null) trace.begin(count);
-        if (matchingWindow() == null) { finishStep("window_changed", "The app window changed. Save the captured portion."); return; }
+        AccessibilityWindowInfo window = matchingWindow();
+        if (window == null) { finishStep("window_changed", "The app window changed. Save the captured portion."); return; }
         if (previous == null) { finishStep("no_scroll_area", "This app didn’t expose a scroll area. Save the current screenshot."); return; }
         if (motion.otherScroller()) { finishStep("other_scroller", OTHER_SCROLLER); return; }
         Rect r = previous.bounds();
@@ -285,7 +286,7 @@ public final class CaptureService extends AccessibilityService {
                 Math.max(r.top + r.height() * 0.33f, start - remaining - ViewConfiguration.get(this).getScaledTouchSlop());
         if (target.pixelsOnly()) end = Math.max(end, start - FrameOverlap.maxGestureTravel(r.height()) + 1);
         float length = start - end;
-        PointF touch = target.swipeStart(r, length, dp(16));
+        PointF touch = target.swipeStart(r, length, dp(16), Target.pictureInPictureAbove(window, getWindows()));
         if (touch == null) { finishStep("no_clear_swipe", "Couldn’t find a clear place to scroll. Save the captured portion."); return; }
         float x = touch.x, releaseY = touch.y - length;
         maxSwipeTravel = (int) Math.ceil(length) + 1; // The release creeps one extra pixel.
