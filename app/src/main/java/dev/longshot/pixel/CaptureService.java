@@ -61,10 +61,10 @@ public final class CaptureService extends AccessibilityService {
         AccessibilityNodeInfo source = e.getSource();
         if (!target.node().equals(source)) {
             boolean hasOffset = e.getScrollY() > 0 || e.getMaxScrollY() > 0;
-            int dx = e.getScrollDeltaX();
-            if (dx == 0 && e.getScrollDeltaY() == 0 && !hasOffset) return;
+            int dx = e.getScrollDeltaX(), dy = e.getScrollDeltaY();
+            if ((dx == 0 || dx == -1) && (dy == 0 || dy == -1) && !hasOffset) return;
             boolean verticalAncestor = (dx == 0 || dx == -1) && source != null && target.ancestors().contains(source);
-            motion.recordOtherScroller(verticalAncestor, hasOffset);
+            motion.recordOtherScroller(verticalAncestor, hasOffset, dy);
             if (BuildConfig.DEBUG && trace != null)
                 trace.scroll(e, verticalAncestor ? "ancestor" : "other_scroller");
             lastScroll = SystemClock.uptimeMillis();
@@ -233,7 +233,8 @@ public final class CaptureService extends AccessibilityService {
         if (BuildConfig.DEBUG) trace = DebugTrace.start(getExternalFilesDir("trace"), worker);
         target = Target.select(w);
         if (BuildConfig.DEBUG && trace != null)
-            trace.event("window", "id", target.id(), "bounds", DebugTrace.bounds(target.window()));
+            trace.event("window", "id", target.id(), "bounds", DebugTrace.bounds(target.window()),
+                    "targetClass", target.node() == null ? null : String.valueOf(target.node().getClassName()));
         motion = new ScrollMotion(getResources().getDisplayMetrics().density);
         previous = null;
         lastScroll = 0;
@@ -275,6 +276,7 @@ public final class CaptureService extends AccessibilityService {
         float x = touch.x, releaseY = touch.y - length;
         maxSwipeTravel = (int) Math.ceil(length) + 1; // The release creeps one extra pixel.
         swipeCanReachEnd = remaining != null && remaining <= maxSwipeTravel;
+        boolean canOverscroll = remaining == null || swipeCanReachEnd;
         show(Stage.SCROLLING);
         if (BuildConfig.DEBUG && trace != null)
             trace.event("swipe", "window", DebugTrace.bounds(target.window()), "target", DebugTrace.bounds(r),
@@ -303,8 +305,7 @@ public final class CaptureService extends AccessibilityService {
                 if (!dispatchGesture(release, new GestureResultCallback() {
                     @Override public void onCompleted(GestureDescription g) {
                         if (token != generation) return;
-                        overscrollDeadline = overscrollSettleDeadline(remaining == null || swipeCanReachEnd,
-                                SystemClock.uptimeMillis());
+                        overscrollDeadline = overscrollSettleDeadline(canOverscroll, SystemClock.uptimeMillis());
                         if (BuildConfig.DEBUG && trace != null) trace.waitFor("after_swipe", 32, 0, 0);
                         ui.postDelayed(() -> shoot(token, 0, 0), 32);
                     }
@@ -401,12 +402,17 @@ public final class CaptureService extends AccessibilityService {
                         try { image = gpu.copy(Bitmap.Config.ARGB_8888, false); }
                         finally { gpu.recycle(); }
                         if (image == null) throw new IOException("There is not enough memory for this frame.");
+                        Bitmap aligned = image;
                         try {
-                            if (debug != null) written = debug.writeFrame(rawName, image);
+                            aligned = Frames.alignWindow(image, area.window());
+                            if (debug != null) written = debug.writeFrame(rawName, aligned);
                             Rect bounds = current == null ? null : current.bounds();
-                            distance = session.measure(image, area.window(), bounds, estimate);
-                            result = session.add(image, area.window(), bounds, distance, directory);
-                        } finally { image.recycle(); }
+                            distance = session.measure(aligned, area.window(), bounds, estimate);
+                            result = session.add(aligned, area.window(), bounds, distance, directory);
+                        } finally {
+                            if (aligned != image) aligned.recycle();
+                            image.recycle();
+                        }
                     } catch (IOException | RuntimeException e) {
                         boolean rawWritten = written;
                         ui.post(() -> {

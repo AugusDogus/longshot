@@ -1,4 +1,9 @@
+import java.awt.color.ICC_ColorSpace;
+import java.awt.color.ICC_Profile;
 import java.awt.image.BufferedImage;
+import java.awt.image.ColorConvertOp;
+import java.awt.image.ComponentColorModel;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -8,7 +13,9 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.InflaterInputStream;
 import javax.imageio.ImageIO;
+import javax.imageio.metadata.IIOMetadataNode;
 
 class Checker {
     private static final int SEARCH = 8;
@@ -27,10 +34,35 @@ class Checker {
 
     record Image(int width, int height, int[] pixels) {
         static Image read(Path file) throws IOException {
-            BufferedImage image = ImageIO.read(file.toFile());
-            if (image == null) throw new IOException("Invalid image " + file);
-            int w = image.getWidth(), h = image.getHeight();
-            return new Image(w, h, image.getRGB(0, 0, w, h, null, 0, w));
+            try (var input = ImageIO.createImageInputStream(file.toFile())) {
+                var readers = ImageIO.getImageReaders(input);
+                if (!readers.hasNext()) throw new IOException("Invalid image " + file);
+                var reader = readers.next();
+                try {
+                    reader.setInput(input);
+                    var image = reader.read(0);
+                    var model = image.getColorModel();
+                    // The PNG reader can leave Display P3 pixels tagged as sRGB. Android returns
+                    // sRGB from Bitmap.getPixels, which is what Longshot writes in the saved PNG.
+                    if (model instanceof ComponentColorModel && model.getColorSpace().isCS_sRGB() &&
+                            model.getNumColorComponents() == 3 && "png".equalsIgnoreCase(reader.getFormatName())) {
+                        var metadata = (IIOMetadataNode) reader.getImageMetadata(0).getAsTree("javax_imageio_png_1.0");
+                        if (metadata.getElementsByTagName("iCCP").item(0) instanceof IIOMetadataNode profile &&
+                                profile.getUserObject() instanceof byte[] compressed) {
+                            try (var inflated = new InflaterInputStream(new ByteArrayInputStream(compressed))) {
+                                var space = new ICC_ColorSpace(ICC_Profile.getInstance(inflated));
+                                var tagged = new ComponentColorModel(space, model.hasAlpha(), model.isAlphaPremultiplied(),
+                                        model.getTransparency(), model.getTransferType());
+                                var source = new BufferedImage(tagged, image.getRaster(), model.isAlphaPremultiplied(), null);
+                                var dest = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                                image = new ColorConvertOp(null).filter(source, dest);
+                            }
+                        }
+                    }
+                    int w = image.getWidth(), h = image.getHeight();
+                    return new Image(w, h, image.getRGB(0, 0, w, h, null, 0, w));
+                } finally { reader.dispose(); }
+            }
         }
 
         int index(int x, int y) { return y * width + x; }
@@ -71,7 +103,11 @@ class Checker {
                 + Math.abs(((a >>> 16) & 255) - ((b >>> 16) & 255));
     }
 
-    private static Seam seam(Frame previous, Frame next, int used) {
+    static Seam seam(Frame previous, Frame next, int used) {
+        return seam(previous, next, used, false);
+    }
+
+    static Seam seam(Frame previous, Frame next, int used, boolean spliceBand) {
         Score missing = new Score(0, 0);
         if (previous.target == null || next.target == null || !previous.unscaled() || !next.unscaled()
                 || used <= 0 || used >= previous.image.height) return new Seam(used, used, missing, missing);
@@ -94,6 +130,13 @@ class Checker {
         // Score the same geometric overlap for all candidates. Omitting the extreme edges
         // keeps candidates from winning just by comparing fewer rows at a viewport boundary.
         int top = Math.max(nTop, pTop - low), bottom = Math.min(nBottom, pBottom - high);
+        if (spliceBand) {
+            int seamTop = Math.max(nTop, pTop - used), seamBottom = Math.min(nBottom, pBottom - used);
+            int center = seamTop + (seamBottom - seamTop) / 2;
+            int radius = Math.min(128, (seamBottom - seamTop) / 4);
+            top = Math.max(top, center - radius);
+            bottom = Math.min(bottom, center + radius);
+        }
         Score actual = score(previous, next, used, left, right, top, bottom, fixed, sharedTop);
         Score optimal = actual;
         int best = used;
@@ -123,7 +166,7 @@ class Checker {
 
     private static boolean fixed(boolean[] rows, int y) { return y >= 0 && y < rows.length && rows[y]; }
 
-    private static Score end(Frame last, Image saved, Image bottom) {
+    private static Score end(Frame last, Image saved, Image bottom, int bottomInset) {
         if (last.target == null || !last.unscaled() || saved.width != last.image.width || saved.height < last.image.height)
             return new Score(0, 0);
         Box window = last.window, target = last.target;
@@ -134,6 +177,7 @@ class Checker {
         left += gutter;
         right -= gutter;
         int endY = Math.min(bottom.height, Math.min(window.bottom, target.bottom));
+        if (endY == bottom.height) endY -= bottomInset;
         int startY = Math.max(0, Math.max(Math.max(window.top, target.top), endY - END_ROWS));
         long diff = 0, pixels = 0;
         int tail = saved.height - last.image.height;
@@ -147,10 +191,12 @@ class Checker {
         return new Score(diff, pixels);
     }
 
-    private static Map<String, Object> check(Path dir, Path savedPath, Path bottomPath) throws IOException {
+    private static Map<String, Object> check(Path dir, Path savedPath, Path bottomPath, boolean spliceBand,
+                                             int bottomInset) throws IOException {
         var trace = (Map<?, ?>) new Json(Files.readString(dir.resolve("trace.json"))).parse();
         var frames = (List<?>) trace.get("frames");
         var seams = new ArrayList<Map<String, Object>>();
+        var overlap = new ArrayList<Map<String, Object>>();
         Frame last = null;
         int width = 0, count = 0;
         long height = 0;
@@ -167,7 +213,8 @@ class Checker {
             } else {
                 int d = integer(row.get("distance"));
                 height += d;
-                Seam seam = seam(last, next, d);
+                if (spliceBand) overlap.add(seam(last, next, d).report(count));
+                Seam seam = seam(last, next, d, spliceBand);
                 seams.add(seam.report(count));
                 seamsPass &= seam.pass();
             }
@@ -180,13 +227,14 @@ class Checker {
                 && (last == null || saved.width == last.window.right - last.window.left)
                 && output != null && integer(output.get("width")) == width && integer(output.get("height")) == height;
         Score end = bottomPath == null || saved == null || last == null ? new Score(0, 0)
-                : end(last, saved, Image.read(bottomPath));
+                : end(last, saved, Image.read(bottomPath), bottomInset);
         String endResult = bottomPath == null ? "skipped" : end.mean() <= END_LIMIT ? "pass" : "fail";
         String stop = (String) trace.get("stopReason");
         String seamResult = seams.isEmpty() ? "skipped" : seamsPass ? "pass" : "fail";
         boolean pass = rawPass && count > 0 && (saved == null || sizePass) && seamsPass && !"fail".equals(endResult);
         return fields("pass", pass, "frames", count, "rawFrames", frames.size(), "rawPass", rawPass,
                 "stopReason", stop, "message", trace.get("message"), "seamResult", seamResult, "seams", seams,
+                "spliceBand", spliceBand, "fullOverlap", overlap, "bottomInset", bottomInset,
                 "size", fields("pass", saved == null ? null : sizePass, "expectedWidth", width, "expectedHeight", height,
                         "width", saved == null ? null : saved.width, "height", saved == null ? null : saved.height),
                 "endResult", endResult, "endMean", finite(end.mean()), "endPixels", end.pixels);
@@ -223,6 +271,8 @@ class Checker {
         Seam correct = seam(first, next, 42), wrong = seam(first, next, 43);
         if (!correct.pass() || correct.actual.mean() != 0 || wrong.pass() || wrong.best != 42)
             throw new AssertionError("Synthetic seam results: " + correct + ", " + wrong);
+        if (!seam(first, next, 42, true).pass() || seam(first, next, 43, true).pass())
+            throw new AssertionError("The splice check must also reject a one-pixel offset");
         Frame flat = new Frame(new Image(31, 140, new int[31 * 140]), first.window, first.target);
         if (seam(flat, flat, 42).pass()) throw new AssertionError("A fixed viewport supplied motion evidence");
         System.out.println(Json.write(fields("pass", true, "correct", correct.report(2), "wrong", wrong.report(2))));
@@ -252,10 +302,19 @@ class Checker {
         if (args.length == 1 && "--selftest".equals(args[0])) { selftest(); return; }
         Map<String, Object> result;
         try {
-            if (args.length < 1 || args.length > 3)
-                throw new IllegalArgumentException("Usage: java Checker.java <traceDir> [savedPng] [bottomScreenshot]");
-            result = check(Path.of(args[0]), args.length >= 2 ? Path.of(args[1]) : null,
-                    args.length == 3 ? Path.of(args[2]) : null);
+            var paths = new ArrayList<Path>();
+            boolean spliceBand = false;
+            int bottomInset = 0;
+            for (String arg : args) {
+                if ("--splice-band".equals(arg)) spliceBand = true;
+                else if (arg.startsWith("--bottom-inset=")) bottomInset = Integer.parseInt(arg.substring(15));
+                else paths.add(Path.of(arg));
+            }
+            if (paths.isEmpty() || paths.size() > 3 || bottomInset < 0 || bottomInset > 256)
+                throw new IllegalArgumentException("Usage: java Checker.java <traceDir> [savedPng] [bottomScreenshot] "
+                        + "[--splice-band] [--bottom-inset=0..256]");
+            result = check(paths.get(0), paths.size() >= 2 ? paths.get(1) : null,
+                    paths.size() == 3 ? paths.get(2) : null, spliceBand, bottomInset);
         } catch (IOException | RuntimeException e) {
             result = fields("pass", false, "error", e.getMessage());
         }
@@ -264,7 +323,7 @@ class Checker {
     }
 
     // Minimal JSON reader for Android's trace schema, which uses integers for geometry.
-    private static final class Json {
+    static final class Json {
         private final String source;
         private int position;
 

@@ -36,21 +36,11 @@ final class Frames implements AutoCloseable {
     }
 
     Result add(Bitmap frame, Rect window, Rect area, Integer distance, File directory) throws IOException {
-        Bitmap image = frame;
         if (window.height() != frame.getHeight() || window.width() != frame.getWidth()) {
             // The initial screenshot can still be saved. A scaled window cannot use screen-pixel offsets.
             if (output != null) return Result.RESIZED;
-            image = trimPadding(frame, window.width(), window.height());
             area = null;
         }
-        try {
-            return append(image, window, area, distance, directory);
-        } finally {
-            if (image != frame) image.recycle();
-        }
-    }
-
-    private Result append(Bitmap frame, Rect window, Rect area, Integer distance, File directory) throws IOException {
         int height = frame.getHeight();
         int seam = 0, keep = 0;
         if (output != null) {
@@ -74,19 +64,34 @@ final class Frames implements AutoCloseable {
         return Result.ADDED;
     }
 
-    private static Bitmap trimPadding(Bitmap frame, int width, int height) {
+    /** Aligns a window surface whose balanced, translucent shadow extends beyond its bounds. */
+    static Bitmap alignWindow(Bitmap frame, Rect window) {
+        int width = window.width(), height = window.height();
         int extraX = frame.getWidth() - width, extraY = frame.getHeight() - height;
+        if (extraX == 0 && extraY == 0) return frame;
         if (!frame.hasAlpha() || width <= 0 || height <= 0 ||
                 extraX < 0 || extraY < 0 || extraX % 2 != 0 || extraY % 2 != 0) return frame;
         int left = extraX / 2, top = extraY / 2;
+        Rect opaque = new Rect();
         int[] pixels = new int[frame.getWidth()];
+        long opaquePixels = 0;
         for (int y = 0; y < frame.getHeight(); y++) {
             frame.getPixels(pixels, 0, pixels.length, 0, y, pixels.length, 1);
+            int firstOpaque = -1, lastOpaque = -1;
             for (int x = 0; x < pixels.length; x++) {
-                boolean inside = x >= left && x < left + width && y >= top && y < top + height;
-                if (pixels[x] >>> 24 != (inside ? 255 : 0)) return frame;
+                int alpha = pixels[x] >>> 24;
+                if (alpha > 64 && (x < left || x >= left + width || y < top || y >= top + height)) return frame;
+                if (alpha == 255) {
+                    if (firstOpaque < 0) firstOpaque = x;
+                    lastOpaque = x;
+                    opaquePixels++;
+                }
             }
+            if (firstOpaque >= 0) opaque.union(firstOpaque, y, lastOpaque + 1, y + 1);
         }
+        if (opaquePixels <= (long) width * height / 2 ||
+                Math.abs(opaque.left + opaque.right - frame.getWidth()) > 2 ||
+                Math.abs(opaque.top + opaque.bottom - frame.getHeight()) > 2) return frame;
         return Bitmap.createBitmap(frame, left, top, width, height);
     }
 

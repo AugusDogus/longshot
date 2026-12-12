@@ -23,20 +23,26 @@ public class FramesTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
     private static final int WIDTH = 480, HEIGHT = 800, TOP = 64, FOOT = 30;
 
-    @Test public void trimsVerifiedTransparentWindowPaddingBeforeSaving() throws Exception {
+    @Test public void trimsBalancedWindowShadowsAndKeepsTheScrollArea() throws Exception {
         Bitmap padded = Bitmap.createBitmap(24, 28, Bitmap.Config.ARGB_8888);
+        padded.eraseColor(Color.argb(32, 0, 0, 0));
         Paint paint = new Paint();
         paint.setColor(Color.BLUE);
         new Canvas(padded).drawRect(2, 4, 22, 24, paint);
         Rect window = new Rect(50, 70, 70, 90);
+        Bitmap aligned = Frames.alignWindow(padded, window);
         try (Frames frames = new Frames()) {
-            assertEquals(Frames.Result.ADDED, frames.add(padded, window, window, null, temp.getRoot()));
+            assertNotSame(padded, aligned);
+            assertEquals(Frames.Result.ADDED, frames.add(aligned, window, window, null, temp.getRoot()));
             assertEquals(20, frames.output.width);
             assertEquals(20, frames.output.height);
-            assertFalse(frames.hasScrollArea());
+            assertTrue(frames.hasScrollArea());
             assertFalse(padded.isRecycled());
             assertEquals(Color.BLUE, padded.getPixel(2, 4));
+            padded.setPixel(0, 0, Color.RED);
+            assertSame(padded, Frames.alignWindow(padded, window));
         } finally {
+            if (aligned != padded) aligned.recycle();
             padded.recycle();
         }
     }

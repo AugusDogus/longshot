@@ -3,9 +3,11 @@ package dev.longshot.pixel;
 /** Scroll events from the selected node between two captures. Android uses -1 for an absent delta. */
 final class ScrollMotion {
     private long sum;
+    private long hostDelta;
     private boolean received, complete = true, horizontal, backwardsOffset, reverseDelta, rangeChanged;
-    private boolean otherScroller, parentScrolled, parentHasOffset;
-    private Integer startOffset, endOffset, captured, checkpointStart;
+    private boolean otherScroller, parentScrolled, parentHasOffset, hostDeltaComplete = true;
+    private Integer startOffset, firstOffset, endOffset, captured, checkpointStart;
+    private int firstDelta;
     private boolean atReportedBottom, estimatedOffsets;
     private int reportedY = -1, reportedMax;
     /**
@@ -29,6 +31,10 @@ final class ScrollMotion {
 
     void record(int dx, int dy, int y, int maxY) {
         revision++;
+        if (!received) {
+            firstOffset = y >= 0 ? Integer.valueOf(y) : null;
+            firstDelta = dy;
+        }
         received = true;
         if (dx != 0 && dx != -1) horizontal = true;
         if (dy == -1) complete = false;
@@ -39,21 +45,31 @@ final class ScrollMotion {
             rangeChanged = true;
         endOffset = y >= 0 ? Integer.valueOf(y) : null;
         // Both fields default to zero when a view omits its range.
-        atReportedBottom = maxY > 0 && y == maxY;
+        atReportedBottom = maxY > 0 && y >= maxY;
         report(y, maxY);
     }
 
     void recordOtherScroller(boolean parent, boolean hasOffset) {
+        recordOtherScroller(parent, hasOffset, -1);
+    }
+
+    void recordOtherScroller(boolean parent, boolean hasOffset, int dy) {
         revision++;
         if (parent) {
             parentScrolled = true;
             parentHasOffset |= hasOffset;
+            if (dy < 0) hostDeltaComplete = false;
+            else hostDelta += dy;
         } else otherScroller = true;
     }
 
     boolean otherScroller() { return otherScroller; }
 
     boolean atReportedBottom() { return atReportedBottom; }
+
+    boolean hostReportedOffsetFreeMotion() {
+        return parentScrolled && !parentHasOffset;
+    }
 
     private void report(int y, int maxY) {
         // Compose lazy lists report a moving maximum 100 units above the current estimate.
@@ -77,14 +93,24 @@ final class ScrollMotion {
         if (otherScroller || horizontal || geometry == Viewport.Conflict.INSTANCE) return null;
         Viewport.Distance children = geometry instanceof Viewport.Distance d ? d : null;
         if (estimatedOffsets && !complete) {
-            if (originShift != 0 || parentScrolled || reverseDelta || endOffset == null || maxTravel <= 0) return null;
+            if (reverseDelta || endOffset == null || maxTravel <= 0) return null;
+            // A collapsing header changes where list coordinates start. Only strong child
+            // evidence can locate the overlap once the scroll offset loses that origin.
+            boolean strongChildren = children != null && children.exactPositions() >= 4;
+            if (originShift != 0)
+                return strongChildren ? Estimate.between(children.pixels(), children.otherShift()) : null;
+            if (parentScrolled) return null;
             if (children == null) return Estimate.estimated(1, maxTravel);
             int low = Math.min(children.pixels(), children.otherShift());
             int high = Math.min(maxTravel, Math.max(children.pixels(), children.otherShift()));
-            return low <= high ? Estimate.estimated(low, high) : null;
+            if (low > high) return null;
+            return strongChildren ? Estimate.between(low, high) : Estimate.estimated(low, high);
         }
         // When the viewport itself moves, content offsets and shifts on screen use different origins.
-        if (originShift != 0 && children != null) return childEstimate(children, false);
+        if (originShift != 0 && children != null) {
+            boolean rounding = Math.abs((long) originShift) <= slack && !complete && hostReportedOffsetFreeMotion();
+            return childEstimate(children, rounding);
+        }
         // The native host can also report a WebView swipe without an offset or range of its own.
         // Only continue if the selected node supplied a range and its own motion can be resolved.
         if (parentScrolled && (parentHasOffset || !received || endOffset == null || reportedMax <= 0)) return null;
@@ -103,6 +129,19 @@ final class ScrollMotion {
         Long delta = received && complete ? Long.valueOf(sum) : null;
         Long measured = absolute != null ? absolute : delta;
         if (children == null) {
+            // If the first report arrived within a few pixels of the top, the missed initial
+            // offset is confined to that interval. The pixels still need to establish the shift.
+            if (measured == null && startOffset == null && firstOffset != null && endOffset != null &&
+                    endOffset > firstOffset && endOffset <= maxTravel &&
+                    !complete && !backwardsOffset && !rangeChanged && !reverseDelta && reportedMax > 0) {
+                if (firstOffset <= slack * 2L) return Estimate.between(endOffset - firstOffset, endOffset);
+                // Chromium's host can also report consumed pixels, including the motion
+                // before the first document-offset event. Use it only to bound an overlap check.
+                if (hostReportedOffsetFreeMotion() && hostDeltaComplete && hostDelta > 0 &&
+                        Math.abs(hostDelta - endOffset) <= slack)
+                    return Estimate.between(Math.max(1, (int) hostDelta - slack),
+                            (int) Math.min(maxTravel, hostDelta + slack));
+            }
             if (measured == null || measured < 0 || measured > Integer.MAX_VALUE) return null;
             if (absolute != null && delta != null && !absolute.equals(delta)) {
                 return absolute > 0 && delta > 0 && delta <= Integer.MAX_VALUE
@@ -112,6 +151,16 @@ final class ScrollMotion {
             return Estimate.exact(measured.intValue());
         }
         int shift = children.pixels();
+        if (startOffset == null && firstOffset != null && endOffset != null && firstDelta > 0 &&
+                firstDelta <= firstOffset && reportedMax > 0 && !rangeChanged &&
+                children.exactPositions() >= 4 && measured != null && Math.abs(shift - measured) > slack) {
+            // Some native lists duplicate deltas as they settle, including reverse movement.
+            // Compare the net offset from the first event with strong child positions and pixels.
+            long offsetShift = (long) endOffset - firstOffset + firstDelta;
+            if (offsetShift > 0 && offsetShift <= Integer.MAX_VALUE && Math.abs(shift - offsetShift) <= slack)
+                return Estimate.between(Math.min(Math.min(shift, children.otherShift()), (int) offsetShift),
+                        Math.max(Math.max(shift, children.otherShift()), (int) offsetShift));
+        }
         if (measured == null) return childEstimate(children, received && !complete && reportedMax > 0);
         if (measured > 0 && Math.abs(shift - measured) <= slack) {
             int low = Math.min(Math.min(shift, children.otherShift()), measured.intValue());
@@ -135,9 +184,9 @@ final class ScrollMotion {
                 ? Estimate.between(shift, shift) : null;
     }
 
-    private Estimate childEstimate(Viewport.Distance children, boolean offsetWithoutBaseline) {
+    private Estimate childEstimate(Viewport.Distance children, boolean confirmRounding) {
         int shift = children.pixels();
-        if (offsetWithoutBaseline)
+        if (confirmRounding)
             return Estimate.between(Math.max(1, shift - slack), shift + slack);
         return children.otherShift() == shift ? Estimate.exact(shift) : Estimate.between(shift, children.otherShift());
     }
@@ -173,6 +222,8 @@ final class ScrollMotion {
         otherScroller = false;
         parentScrolled = false;
         parentHasOffset = false;
+        hostDelta = 0;
+        hostDeltaComplete = true;
     }
 
     // The worker can finish the pixel check after events for the next frame have arrived.

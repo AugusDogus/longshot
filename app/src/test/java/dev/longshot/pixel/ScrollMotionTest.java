@@ -20,6 +20,11 @@ public class ScrollMotionTest {
                 motion.distance(children(892), 0, 913));
         assertNull(motion.distance(children(960), 0, 913));
         assertNull(motion.distance(Viewport.Missing.INSTANCE, 2, 913));
+        assertNull(motion.distance(children(660), 315, 686));
+        assertEquals(ScrollMotion.Estimate.between(660, 660),
+                motion.distance(strongChildren(660), 315, 686));
+        assertEquals(ScrollMotion.Estimate.between(784, 784),
+                motion.distance(strongChildren(784), 0, 805));
         motion.checkpoint();
         motion.record(-1, -1, 1100, 1100);
         assertTrue(motion.atReportedBottom());
@@ -29,6 +34,23 @@ public class ScrollMotionTest {
         assertNull(motion.distance(Viewport.Missing.INSTANCE, 0, 913));
     }
 
+    @Test public void confirmsAFirstNativeSwipeWhenConsumedDeltasWereDuplicated() {
+        var motion = new ScrollMotion(2.625f);
+        motion.record(0, 263, 263, 4700);
+        motion.record(0, 526, 791, 4700);
+        motion.record(0, 208, 896, 4700);
+        assertEquals(ScrollMotion.Estimate.between(896, 896), motion.distance(strongChildren(896), false));
+        assertNull(motion.distance(children(896), false));
+        assertNull(motion.distance(strongChildren(850), false));
+
+        var dialog = new ScrollMotion(2.625f);
+        dialog.record(0, 253, 253, 3009);
+        dialog.record(0, 485, 738, 3009);
+        dialog.record(0, -41, 718, 3009);
+        assertEquals(ScrollMotion.Estimate.between(718, 718), dialog.distance(strongChildren(718), false));
+        assertNull(dialog.distance(strongChildren(697), false));
+    }
+
     @Test public void verifiesAWebOffsetWhenTheViewportOriginDriftsByARoundingPixel() {
         var motion = new ScrollMotion(2.625f);
         assertTrue(motion.rebase(1428, 2425));
@@ -36,6 +58,48 @@ public class ScrollMotionTest {
         assertEquals(ScrollMotion.Estimate.between(702, 710),
                 motion.distance(Viewport.Missing.INSTANCE, 2, 724));
         assertNull(motion.distance(Viewport.Missing.INSTANCE, 4, 724));
+    }
+
+    @Test public void checksRoundedChildPositionsWhenTheWebViewportMovesByTwoPixels() {
+        var motion = new ScrollMotion(2.625f);
+        motion.recordOtherScroller(true, false, 3);
+        motion.record(-1, -1, 3003, 3003);
+        assertEquals(ScrollMotion.Estimate.between(1, 6), motion.distance(children(3), -2, 26));
+    }
+
+    @Test public void checksTheInitialOffsetWhenOnlyAFewPixelsCouldHaveGoneUnreported() {
+        var motion = new ScrollMotion(2.625f);
+        motion.record(-1, -1, 4, 3003);
+        motion.recordOtherScroller(true, false);
+        motion.record(-1, -1, 705, 3003);
+        assertEquals(ScrollMotion.Estimate.between(701, 705),
+                motion.distance(Viewport.Missing.INSTANCE, 0, 726));
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, 0, 700));
+        motion.record(-1, -1, 705, 3100);
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, 0, 726));
+    }
+
+    @Test public void separatesOffsetFreeHostReportsFromAnotherScrollRange() {
+        var motion = new ScrollMotion();
+        motion.record(-1, -1, 101, 100);
+        assertTrue(motion.atReportedBottom());
+        assertFalse(motion.hostReportedOffsetFreeMotion());
+        motion.recordOtherScroller(true, false);
+        assertTrue(motion.hostReportedOffsetFreeMotion());
+        motion.recordOtherScroller(true, true);
+        assertFalse(motion.hostReportedOffsetFreeMotion());
+    }
+
+    @Test public void requiresTheHostDeltaToAgreeBeforeCheckingADocumentWithoutABaseline() {
+        var motion = new ScrollMotion(2.625f);
+        motion.record(-1, -1, 25, 3003);
+        motion.recordOtherScroller(true, false, 208);
+        motion.recordOtherScroller(true, false, 489);
+        motion.record(-1, -1, 698, 3003);
+        assertEquals(ScrollMotion.Estimate.between(694, 700),
+                motion.distance(Viewport.Missing.INSTANCE, 0, 726));
+        motion.recordOtherScroller(true, true, 12);
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, 0, 726));
     }
 
     @Test public void refusesAnIndependentScrollEvenWhenTheTargetMoves() {

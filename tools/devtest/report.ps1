@@ -49,7 +49,7 @@ switch ($Action) {
             Get-Content -LiteralPath $checkerPath -Encoding UTF8 -TotalCount 1 | ConvertFrom-Json
         }
         $reason = if ($trace.stopReason) { $trace.stopReason } else { 'no_trace' }
-        $stopPass = $Expected -ceq 'any' -or $reason -ceq $Expected
+        $stopPass = $Expected -ceq 'any' -or $reason -cin ($Expected -split ',')
         $needsMessage = $reason -cnotin @('end_of_page', 'no_scroll_area', 'manual_save')
         $stopPass = $stopPass -and $reason -cnotin @('no_trace', 'in_progress', 'dismissed') -and
             (!$needsMessage -or $trace.message)

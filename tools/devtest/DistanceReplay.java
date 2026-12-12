@@ -14,15 +14,15 @@ import java.util.TreeMap;
 /** Replays each shot from the recorded history, even if the new policy would have stopped earlier. */
 final class DistanceReplay {
     private static final List<Long> sampleTimes = new ArrayList<>(), checkTimes = new ArrayList<>();
-    private static int joins, corrected, recovered, saferStops, regressions;
+    private static int joins, corrected, recovered, saferStops, residuals, regressions;
 
     public static void main(String[] args) throws IOException {
         System.out.println("run\tstep\told_result\told_px\tnew_px\tpixel_interval\tchecker_center\tchecker_best\tchecker_best_rgb\tseam_center_best\tseam_center_rgb\tchange");
         try (var dirs = Files.list(Path.of(args[0]))) {
             for (Path run : dirs.filter(Files::isDirectory).sorted().toList()) replay(run);
         }
-        System.err.printf("Pairs %d, corrected %d, recovered %d, stopped %d, regressions %d%n",
-                joins, corrected, recovered, saferStops, regressions);
+        System.err.printf("Pairs %d, corrected %d, recovered %d, stopped %d, residual differences %d, wrong offsets %d%n",
+                joins, corrected, recovered, saferStops, residuals, regressions);
         timing("1080x2400 sampling, one frame", sampleTimes);
         timing("1080x2400 overlap, two prepared samples", checkTimes);
         if (regressions != 0) System.exit(1);
@@ -73,6 +73,10 @@ final class DistanceReplay {
                 } else if ("rebase".equals(event.get("disposition"))) {
                     motion.rebase(y, max);
                     offsetBefore = latestOffset = y;
+                } else if ("ancestor".equals(event.get("disposition"))) {
+                    motion.recordOtherScroller(true, y > 0 || max > 0, number(event.get("dy")));
+                } else if ("other_scroller".equals(event.get("disposition"))) {
+                    motion.recordOtherScroller(false, y > 0 || max > 0, number(event.get("dy")));
                 }
             }
             var measurement = end < 0 ? Map.of() : (Map<?, ?>) events.get(end);
@@ -123,10 +127,12 @@ final class DistanceReplay {
                     change = "stopped";
                     saferStops++;
                 } else if (chosen != null && (old == null || chosen != number(old))) {
-                    if (check == null || chosen != check.best() || local == null || chosen != local.best()
-                            || local.optimal().mean() > 3.0) {
+                    if (check == null || chosen != check.best() || local == null || chosen != local.best()) {
                         change = "regression";
                         regressions++;
+                    } else if (local.optimal().mean() > 3.0) {
+                        change = "residual_difference";
+                        residuals++;
                     } else if (old == null) {
                         change = "recovered";
                         recovered++;

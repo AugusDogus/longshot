@@ -3,7 +3,7 @@ package dev.longshot.pixel;
 import java.util.Arrays;
 import java.util.HashSet;
 
-/** Confirms a shift within a range supplied by accessibility geometry. */
+/** Checks the overlap within the range supported by the scroll measurements or gesture. */
 final class FrameOverlap {
     private static final int COLUMNS = 96, ROW_BLOCK = 16, ROW_STRIDE = 3, MIN_ROWS = 16;
     private static final int MAX_WINDOW = 8;

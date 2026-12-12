@@ -18,17 +18,7 @@ if (!(Test-Path "$classes/dev/longshot/pixel/FrameOverlap.class")) {
 # Reuse the independent harness checker and trace parser in a temporary compilation unit.
 # Also run the same full-pixel scoring over the band where Frames places the splice.
 New-Item -ItemType Directory -Path $build -Force | Out-Null
-$source = (Get-Content -LiteralPath $Checker -Raw).
-    Replace('private static Seam seam(Frame previous, Frame next, int used) {',
-        'static Seam seam(Frame previous, Frame next, int used) { return seam(previous, next, used, false); }
-         static Seam seam(Frame previous, Frame next, int used, boolean spliceBand) {').
-    Replace('if (left >= right) return new Seam',
-        'if (spliceBand) { int gutter = (right - left) / 10; left += gutter; right -= gutter; }
-         if (left >= right) return new Seam').
-    Replace('Score actual = score(previous, next, used, left, right, top, bottom, fixed, sharedTop);',
-        'if (spliceBand) { int edge = (bottom - top) / 4; top += edge; bottom -= edge; }
-         Score actual = score(previous, next, used, left, right, top, bottom, fixed, sharedTop);').
-    Replace('private static final class Json', 'static final class Json')
+$source = Get-Content -LiteralPath $Checker -Raw
 [IO.File]::WriteAllText("$build/Checker.java", "package dev.longshot.pixel;`n$source")
 & $javac -cp $classpath -d $build "$build/Checker.java" "$PSScriptRoot/DistanceReplay.java"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

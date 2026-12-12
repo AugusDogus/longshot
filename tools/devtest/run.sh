@@ -217,6 +217,14 @@ start_capture() {
 
 capture_more() {
     local mode=$1 limit=$2 i
+    if [[ "$mode" == rotate ]]; then
+        [[ "$(controls)" == *' More='* ]] || fail 'No scroll area to rotate during capture'
+        rotation 0
+        tap More
+        shell settings put system user_rotation 1
+        wait_controls '^CONTROLS (FINISHED|READY)( |$)'
+        return
+    fi
     if [[ "$mode" == hold || "$mode" == stop ]]; then
         if [[ "$(controls)" != *' More='* ]]; then return; fi
         tap More hold
@@ -297,9 +305,10 @@ run() {
         case "$1" in
             --more) mode=tap; limit=$2; shift 2 ;;
             --max-more) limit=$2; shift 2 ;;
-            --hold|--stop) mode=${1#--}; shift ;;
+            --hold|--stop|--rotate) mode=${1#--}; shift ;;
             --bottom-swipes) bottom_limit=$2; shift 2 ;;
             --bottom-start) bottom_start=$2; shift 2 ;;
+            --splice-band|--bottom-inset=*) checker+=("$1"); shift ;;
             --expect) expected=$2; shift 2 ;;
             --rotation|--density|--font|--night|--navigation) options+=("${1#--}" "$2"); shift 2 ;;
             --split) split_task=$2; split_side=$3; shift 3 ;;
