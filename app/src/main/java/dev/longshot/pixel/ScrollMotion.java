@@ -153,13 +153,15 @@ final class ScrollMotion {
         int shift = children.pixels();
         if (startOffset == null && firstOffset != null && endOffset != null && firstDelta > 0 &&
                 firstDelta <= firstOffset && reportedMax > 0 && !rangeChanged &&
-                children.exactPositions() >= 4 && measured != null && Math.abs(shift - measured) > slack) {
+                children.exactPositions() >= 4 && measured != null &&
+                (Math.abs(shift - measured) > slack || reverseDelta || backwardsOffset)) {
             // Some native lists duplicate deltas as they settle, including reverse movement.
             // Compare the net offset from the first event with strong child positions and pixels.
             long offsetShift = (long) endOffset - firstOffset + firstDelta;
             if (offsetShift > 0 && offsetShift <= Integer.MAX_VALUE && Math.abs(shift - offsetShift) <= slack)
                 return Estimate.between(Math.min(Math.min(shift, children.otherShift()), (int) offsetShift),
                         Math.max(Math.max(shift, children.otherShift()), (int) offsetShift));
+            if (reverseDelta || backwardsOffset) return null;
         }
         if (measured == null) return childEstimate(children, received && !complete && reportedMax > 0);
         if (measured > 0 && Math.abs(shift - measured) <= slack) {
