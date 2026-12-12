@@ -148,7 +148,10 @@ final class DebugTrace {
         String path = null;
         String[] columns = { MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.DISPLAY_NAME };
         try (var row = resolver.query(uri, columns, null, null, null)) {
-            if (row != null && row.moveToFirst()) path = "/sdcard/" + row.getString(0) + row.getString(1);
+            if (row != null && row.moveToFirst()) {
+                String name = row.getString(0) + row.getString(1);
+                path = new File(android.os.Environment.getExternalStorageDirectory(), name).getPath();
+            }
         } catch (RuntimeException e) { Log.w(TAG, "Cannot resolve " + uri, e); }
         return fields("uri", uri.toString(), "path", path, "width", width, "height", height);
     }

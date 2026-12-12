@@ -25,7 +25,7 @@ shell() {
     done
     adb shell "$command" | tr -d '\r'
 }
-report() { powershell.exe -NoProfile -File "$(cygpath -am "$here/report.ps1")" "$@"; }
+report() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -am "$here/report.ps1")" "$@"; }
 
 fail() { echo "$*" >&2; exit 2; }
 remember() {
@@ -78,8 +78,7 @@ service_bound() {
         /requested=true received=true hasBound=true/ { bound=1 } END { exit !bound }'
 }
 awake() {
-    remember shell settings put global stay_on_while_plugged_in 7
-    shell settings put global stay_on_while_plugged_in 7
+    set_scoped global stay_on_while_plugged_in 7
     shell input keyevent KEYCODE_WAKEUP
 }
 rotation() {
@@ -343,7 +342,7 @@ run() {
     if [[ -n "$remote" && "$remote" != "$previous" ]]; then
         pull_trace "$remote" "$dir"
         path=$(report path "$(cygpath -am "$dir")")
-        if [[ "$path" =~ ^/sdcard/Pictures/Longshot/Longshot-[0-9a-f]+\.png$ ]]; then
+        if [[ "$path" =~ ^/(sdcard|storage/emulated/0)/Pictures/Longshot/Longshot-[0-9a-f]+\.png$ ]]; then
             adb pull "$path" "$(cygpath -am "$dir/saved.png")"
             checker+=("$(cygpath -am "$dir/saved.png")")
             if ((bottom_limit > 0)) && foreground "$app"; then

@@ -88,6 +88,13 @@ public class TargetTest {
         assertEquals(List.of(page), target.ancestors());
     }
 
+    @Test public void keepsThePageWhenAnInsetScrollBoxCoversTheMiddleAndDefaultSwipe() {
+        Rect window = new Rect(0, 0, 1080, 2400);
+        var page = FakeTree.node(new Rect(0, 400, 1080, 2300), ACTION_SCROLL_DOWN);
+        FakeTree.child(page, FakeTree.node(new Rect(28, 1180, 1050, 2190), ACTION_SCROLL_DOWN));
+        assertEquals(page, Target.select(FakeTree.window(12, window, page)).node());
+    }
+
     @Test public void keepsTheLargerAiModePaneAndItsSwipeStart() {
         Rect window = new Rect(0, 0, 1080, 2400);
         var root = FakeTree.node(window);

@@ -36,8 +36,8 @@ public final class CaptureService extends AccessibilityService {
     private static final String OTHER_SCROLLER = "A different area scrolled. Save the captured portion.";
     private long lastScroll, framed, overscrollDeadline;
     private File directory;
-    private int generation, count;
-    private boolean continuous;
+    private int generation, count, maxSwipeTravel;
+    private boolean continuous, swipeCanReachEnd;
     private DebugTrace trace;
 
     @Override protected void onServiceConnected() {
@@ -238,6 +238,8 @@ public final class CaptureService extends AccessibilityService {
         previous = null;
         lastScroll = 0;
         overscrollDeadline = 0;
+        swipeCanReachEnd = false;
+        maxSwipeTravel = 0;
         if (target.window().isEmpty()) {
             String why = "This app has no visible window.";
             if (BuildConfig.DEBUG && trace != null) trace.stop("empty_window", why);
@@ -271,6 +273,8 @@ public final class CaptureService extends AccessibilityService {
         PointF touch = target.swipeStart(r, length, dp(16));
         if (touch == null) { finishStep("no_clear_swipe", "Couldn’t find a clear place to scroll. Save the captured portion."); return; }
         float x = touch.x, releaseY = touch.y - length;
+        maxSwipeTravel = (int) Math.ceil(length) + 1; // The release creeps one extra pixel.
+        swipeCanReachEnd = remaining != null && remaining <= maxSwipeTravel;
         show(Stage.SCROLLING);
         if (BuildConfig.DEBUG && trace != null)
             trace.event("swipe", "window", DebugTrace.bounds(target.window()), "target", DebugTrace.bounds(r),
@@ -299,7 +303,8 @@ public final class CaptureService extends AccessibilityService {
                 if (!dispatchGesture(release, new GestureResultCallback() {
                     @Override public void onCompleted(GestureDescription g) {
                         if (token != generation) return;
-                        overscrollDeadline = overscrollSettleDeadline(remaining, SystemClock.uptimeMillis());
+                        overscrollDeadline = overscrollSettleDeadline(remaining == null || swipeCanReachEnd,
+                                SystemClock.uptimeMillis());
                         if (BuildConfig.DEBUG && trace != null) trace.waitFor("after_swipe", 32, 0, 0);
                         ui.postDelayed(() -> shoot(token, 0, 0), 32);
                     }
@@ -330,12 +335,13 @@ public final class CaptureService extends AccessibilityService {
             return;
         }
         Viewport.Evidence shift = previous == null || current == null ? Viewport.Missing.INSTANCE : previous.childDistance(current);
-        boolean movedOrigin = previous != null && current != null && previous.bounds().top != current.bounds().top;
-        ScrollMotion.Estimate estimate = motion.distance(shift, movedOrigin);
+        int originShift = previous == null || current == null ? 0 : previous.bounds().top - current.bounds().top;
+        boolean movedOrigin = originShift != 0;
+        ScrollMotion.Estimate estimate = motion.distance(shift, originShift, maxSwipeTravel);
         if (settle < 6 && shift instanceof Viewport.Distance) {
             // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
             // While children agree on a shift that the offsets contradict, give them time to catch up.
-            if (estimate == null || (estimate.checkPixels() && estimate.low() == estimate.high())) {
+            if (estimate == null || (!estimate.exactOverlap() && estimate.checkPixels() && estimate.low() == estimate.high())) {
                 if (BuildConfig.DEBUG && trace != null) {
                     trace.measure(previous, current, shift, movedOrigin, null);
                     trace.waitFor("offset_disagrees_with_children", 200, retry, settle);
@@ -346,9 +352,11 @@ public final class CaptureService extends AccessibilityService {
         }
         boolean canScroll = current != null && !motion.atReportedBottom() &&
                 Target.verticalScroll(target.node()) == Target.VerticalScroll.MORE;
-        long stretchDelay = overscrollSettleDelay(current != null && !canScroll,
+        boolean smallMotion = estimate != null && !estimate.exactOverlap() && estimate.high() < maxSwipeTravel * 0.75;
+        long stretchDelay = overscrollSettleDelay(current != null && (swipeCanReachEnd || !canScroll || smallMotion),
                 overscrollDeadline, SystemClock.uptimeMillis());
         if (stretchDelay > 0) {
+            if (BuildConfig.DEBUG && trace != null) trace.waitFor("overscroll_settling", stretchDelay, retry, settle);
             ui.postDelayed(() -> shoot(token, retry, settle), stretchDelay);
             return;
         }
@@ -431,10 +439,10 @@ public final class CaptureService extends AccessibilityService {
             }
         });
     }
-    static long overscrollSettleDeadline(Integer remainingBeforeSwipe, long releasedAt) {
-        // A swipe without a reported range can pull past the end. Android's EdgeEffect spring
+    static long overscrollSettleDeadline(boolean canOverscroll, long releasedAt) {
+        // A swipe with no range, or one aimed at the end, can pull past it. Android's EdgeEffect spring
         // begins relaxing at lift, after the last scroll event, and child bounds omit the stretch.
-        return remainingBeforeSwipe == null ? releasedAt + OVERSCROLL_SETTLE_MS : 0;
+        return canOverscroll ? releasedAt + OVERSCROLL_SETTLE_MS : 0;
     }
 
     static long overscrollSettleDelay(boolean reachedEnd, long deadline, long now) {

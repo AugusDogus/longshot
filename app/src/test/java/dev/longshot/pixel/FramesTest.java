@@ -23,6 +23,24 @@ public class FramesTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
     private static final int WIDTH = 480, HEIGHT = 800, TOP = 64, FOOT = 30;
 
+    @Test public void trimsVerifiedTransparentWindowPaddingBeforeSaving() throws Exception {
+        Bitmap padded = Bitmap.createBitmap(24, 28, Bitmap.Config.ARGB_8888);
+        Paint paint = new Paint();
+        paint.setColor(Color.BLUE);
+        new Canvas(padded).drawRect(2, 4, 22, 24, paint);
+        Rect window = new Rect(50, 70, 70, 90);
+        try (Frames frames = new Frames()) {
+            assertEquals(Frames.Result.ADDED, frames.add(padded, window, window, null, temp.getRoot()));
+            assertEquals(20, frames.output.width);
+            assertEquals(20, frames.output.height);
+            assertFalse(frames.hasScrollArea());
+            assertFalse(padded.isRecycled());
+            assertEquals(Color.BLUE, padded.getPixel(2, 4));
+        } finally {
+            padded.recycle();
+        }
+    }
+
     @Test public void exportsEveryRowOnceWithPinnedControlsAndAnUnevenFinalStep() throws Exception {
         int[] offsets = {0, 275, 543, 816, 843};
         int finalOffset = offsets[offsets.length-1];

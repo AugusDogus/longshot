@@ -62,7 +62,7 @@ final class DistanceReplay {
             int swipeLength = 0;
             while (eventIndex <= end) {
                 var event = (Map<?, ?>) events.get(eventIndex++);
-                if ("swipe".equals(event.get("type"))) swipeLength = number(event.get("length"));
+                if ("swipe".equals(event.get("type"))) swipeLength = (int) Math.ceil(((Number) event.get("length")).doubleValue());
                 if (!"scroll".equals(event.get("type"))) continue;
                 int y = number(event.get("scrollY")), max = number(event.get("maxScrollY"));
                 if ("recorded".equals(event.get("disposition"))) {
@@ -70,14 +70,17 @@ final class DistanceReplay {
                     motion.record(number(event.get("dx")), dy, y, max);
                     latestOffset = y;
                     if (dy > 0) selectedDelta += dy;
-                } else if ("rebased".equals(event.get("disposition"))) {
+                } else if ("rebase".equals(event.get("disposition"))) {
                     motion.rebase(y, max);
                     offsetBefore = latestOffset = y;
                 }
             }
             var measurement = end < 0 ? Map.of() : (Map<?, ?>) events.get(end);
             Viewport.Evidence evidence = end < 0 ? Viewport.Missing.INSTANCE : children(measurement);
-            var estimate = motion.distance(evidence, Boolean.TRUE.equals(measurement.get("movedOrigin")));
+            int originShift = measurement.get("previousTarget") instanceof List<?> previousTarget &&
+                    measurement.get("target") instanceof List<?> target
+                    ? number(previousTarget.get(1)) - number(target.get(1)) : 0;
+            var estimate = motion.distance(evidence, originShift, swipeLength + 1);
             String interval = estimate != null && estimate.checkPixels() ? estimate.low() + ".." + estimate.high() : "-";
             motion.checkpoint(old == null ? null : number(old));
             if (!Boolean.TRUE.equals(frame.get("written")) ||
@@ -110,7 +113,7 @@ final class DistanceReplay {
             Checker.Seam check = previous == null ? null : old != null && number(old) > 0
                     ? best(previous, next, number(old))
                     : best(previous, next, anchor, selectedDelta, offsetBefore >= 0 ? latestOffset - offsetBefore : 0,
-                            swipeLength, 1);
+                            swipeLength, chosen == null ? 0 : chosen, 1);
             Checker.Seam local = chosen != null && chosen > 0 && estimate != null && estimate.checkPixels() && previous != null
                     ? Checker.seam(previous, next, chosen, true) : null;
             String change = previous == null ? "initial_frame" : "unchanged";

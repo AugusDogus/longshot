@@ -28,6 +28,28 @@ public class FrameOverlapTest {
         assertNull(FrameOverlap.distance(estimate, frame(0, 300, 0, true), frame(69, 300, 0, true)));
     }
 
+    @Test public void virtualOffsetRequiresUniqueForwardMovementWithinTheSwipe() {
+        var before = detailedFrame(0, false);
+        var after = detailedFrame(180, false);
+        var estimate = ScrollMotion.Estimate.estimated(1, 200);
+        assertEquals(Integer.valueOf(180), FrameOverlap.distance(estimate, before, after));
+        assertNull(FrameOverlap.distance(ScrollMotion.Estimate.estimated(1, 179), before, after));
+        assertNull(FrameOverlap.distance(estimate, after, before));
+        assertNull(FrameOverlap.distance(estimate, before, before));
+        assertNull(FrameOverlap.distance(estimate, detailedFrame(0, true), detailedFrame(180, true)));
+    }
+
+    private static FrameOverlap.Sample detailedFrame(int shift, boolean repeating) {
+        return FrameOverlap.sample((into, x, y, width, height) -> {
+            for (int row = 0; row < height; row++) {
+                int contentRow = y + row + shift;
+                if (repeating) contentRow %= 30;
+                for (int column = 0; column < width; column++)
+                    into[row * width + column] = 0xff000000 | ((contentRow * 512287 + column * 136289) & 0xffffff);
+            }
+        }, 0, 0, 180, 800, 0, 0);
+    }
+
     private static FrameOverlap.Sample frame(int shift, int bottom, int left, boolean repeating) {
         return FrameOverlap.sample((into, x, y, width, height) -> {
             for (int row = 0; row < height; row++) {

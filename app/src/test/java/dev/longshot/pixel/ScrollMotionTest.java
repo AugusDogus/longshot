@@ -7,6 +7,37 @@ public class ScrollMotionTest {
     private static Viewport.Distance children(int shift) { return new Viewport.Distance(shift, 2, shift); }
     private static Viewport.Distance strongChildren(int shift) { return new Viewport.Distance(shift, 4, shift); }
 
+    @Test public void verifiesMovingVirtualRangeWithinTheInjectedSwipe() {
+        var motion = new ScrollMotion(2.625f);
+        motion.record(-1, -1, 272, 372);
+        assertEquals(Integer.valueOf(100), motion.remaining());
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, 0, 913));
+        motion.record(-1, -1, 898, 998);
+        assertNull(motion.remaining());
+        assertEquals(ScrollMotion.Estimate.estimated(1, 913),
+                motion.distance(Viewport.Missing.INSTANCE, 0, 913));
+        assertEquals(ScrollMotion.Estimate.estimated(892, 892),
+                motion.distance(children(892), 0, 913));
+        assertNull(motion.distance(children(960), 0, 913));
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, 2, 913));
+        motion.checkpoint();
+        motion.record(-1, -1, 1100, 1100);
+        assertTrue(motion.atReportedBottom());
+        assertEquals(ScrollMotion.Estimate.estimated(1, 913),
+                motion.distance(Viewport.Missing.INSTANCE, 0, 913));
+        motion.record(5, -1, 1102, 1102);
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, 0, 913));
+    }
+
+    @Test public void verifiesAWebOffsetWhenTheViewportOriginDriftsByARoundingPixel() {
+        var motion = new ScrollMotion(2.625f);
+        assertTrue(motion.rebase(1428, 2425));
+        motion.record(-1, -1, 2133, 2425);
+        assertEquals(ScrollMotion.Estimate.between(702, 710),
+                motion.distance(Viewport.Missing.INSTANCE, 2, 724));
+        assertNull(motion.distance(Viewport.Missing.INSTANCE, 4, 724));
+    }
+
     @Test public void refusesAnIndependentScrollEvenWhenTheTargetMoves() {
         var motion = new ScrollMotion();
         motion.record(0, 50, 50, 500);

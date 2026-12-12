@@ -65,15 +65,19 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
             Area area = areas.get(i);
             Rect r = area.bounds(), behind = selected.bounds();
             boolean coversSwipe = r.contains(behind.centerX(), Math.round(swipeY(behind)));
+            boolean fullWidth = r.left <= behind.left + behind.width() / 50 &&
+                    r.right >= behind.right - behind.width() / 50;
+            boolean nearBottom = r.bottom >= behind.bottom - behind.height() / 10;
             if (area.parent() == selected) {
                 // A collapsing header can own the outer scroller while its main list receives the swipe.
-                boolean mainList = area.size() > pane.size() / 2 &&
+                boolean mainList = fullWidth && nearBottom && area.size() > pane.size() / 2 &&
                         r.contains(pane.bounds().centerX(), pane.bounds().centerY());
                 // Web pages can expose a bottom sheet as a descendant of the page scroller.
                 boolean bottomSheet = coversSwipe && r.top > behind.top && r.bottom == behind.bottom &&
                         r.left == behind.left && r.right == behind.right;
                 if (mainList || bottomSheet) selected = area;
-            } else if (coversSwipe && !area.isInside(selected) && !selected.isInside(area)) {
+            } else if (coversSwipe && fullWidth && nearBottom && r.top > behind.top &&
+                    !area.isInside(selected) && !selected.isInside(area)) {
                 // A later branch in drawing order can sit over the larger pane in the same window.
                 pane = selected = area;
             }
