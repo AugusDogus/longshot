@@ -49,6 +49,13 @@ public class ScrollMotionTest {
         dialog.record(0, -41, 718, 3009);
         assertEquals(ScrollMotion.Estimate.between(718, 718), dialog.distance(strongChildren(718), false));
         assertNull(dialog.distance(strongChildren(697), false));
+
+        var keyboard = new ScrollMotion(2.625f);
+        keyboard.record(0, 152, 152, 5645);
+        keyboard.record(0, 280, 432, 5645);
+        keyboard.record(0, -15, 425, 5645);
+        assertEquals(ScrollMotion.Estimate.between(425, 425),
+                keyboard.distance(new Viewport.Distance(425, 3, 425), false));
     }
 
     @Test public void verifiesAWebOffsetWhenTheViewportOriginDriftsByARoundingPixel() {
