@@ -248,7 +248,12 @@ public final class CaptureService extends AccessibilityService {
             return;
         }
         show(Stage.READING);
-        shoot(generation, 0, 0);
+        int token = generation;
+        // An inset dialog can regain focus with a temporary dim. Let that transition finish
+        // before making its pixels the reference for the rest of the capture.
+        if (target.window().left != 0 || target.window().top != 0)
+            ui.postDelayed(() -> shoot(token, 0, 0), 250);
+        else shoot(token, 0, 0);
     }
     private AccessibilityWindowInfo matchingWindow() {
         AccessibilityWindowInfo w = Target.foreground(this);
