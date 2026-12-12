@@ -67,11 +67,25 @@ public class FrameOverlapTest {
         assertNull(FrameOverlap.align(gesture, before, detailedFrame(180, false, 317, 318)));
     }
 
+    @Test public void pixelOverlapMeasuresAgainstScreenCoordinatesAsTheViewportMoves() {
+        var before = detailedFrame(0, false, 0, 0, 0, 800);
+        var after = detailedFrame(180, false, 0, 0, 2, 790);
+        var estimate = ScrollMotion.Estimate.gesture(200);
+        assertEquals(new FrameOverlap.Alignment(180, 311), FrameOverlap.align(estimate, before, after));
+        assertEquals(Integer.valueOf(0), FrameOverlap.distance(estimate, before, detailedFrame(0, false, 0, 0, 2, 790)));
+        assertNull(FrameOverlap.distance(ScrollMotion.Estimate.gesture(179), before, after));
+    }
+
     private static FrameOverlap.Sample detailedFrame(int shift, boolean repeating) {
         return detailedFrame(shift, repeating, 0, 0);
     }
 
     private static FrameOverlap.Sample detailedFrame(int shift, boolean repeating, int changeStart, int changeEnd) {
+        return detailedFrame(shift, repeating, changeStart, changeEnd, 0, 800);
+    }
+
+    private static FrameOverlap.Sample detailedFrame(int shift, boolean repeating, int changeStart, int changeEnd,
+                                                     int top, int bottom) {
         return FrameOverlap.sample((into, x, y, width, height) -> {
             for (int row = 0; row < height; row++) {
                 int contentRow = y + row + shift;
@@ -80,7 +94,7 @@ public class FrameOverlapTest {
                 for (int column = 0; column < width; column++)
                     into[row * width + column] = 0xff000000 | ((contentRow * 512287 + column * 136289) & 0xffffff);
             }
-        }, 0, 0, 180, 800, 0, 0);
+        }, 0, top, 180, bottom, 0, 0);
     }
 
     private static FrameOverlap.Sample frame(int shift, int bottom, int left, boolean repeating) {

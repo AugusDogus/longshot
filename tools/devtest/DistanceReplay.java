@@ -49,7 +49,8 @@ final class DistanceReplay {
             var event = (Map<?, ?>) events.get(i);
             if ("window".equals(event.get("type"))) pixelsOnly = Boolean.TRUE.equals(event.get("pixelsOnly"));
             if ("measurement".equals(event.get("type"))) measurements.put(number(event.get("step")), i);
-            if ("swipe".equals(event.get("type"))) frames.putIfAbsent(number(event.get("step")), Map.of());
+            if ("swipe".equals(event.get("type")) || "reveal_web_content".equals(event.get("type")))
+                frames.putIfAbsent(number(event.get("step")), Map.of());
         }
 
         ScrollMotion motion = new ScrollMotion(2.625f); // Pixel 7 corpus
@@ -61,10 +62,11 @@ final class DistanceReplay {
             var frame = entry.getValue();
             Object old = frame.get("distance");
             int end = measurements.getOrDefault(step, -1);
-            int swipeLength = 0;
+            int swipeLength = 0, revealTravel = 0;
             while (eventIndex <= end) {
                 var event = (Map<?, ?>) events.get(eventIndex++);
                 if ("swipe".equals(event.get("type"))) swipeLength = (int) Math.ceil(((Number) event.get("length")).doubleValue());
+                if ("reveal_web_content".equals(event.get("type"))) revealTravel = number(event.get("maxTravel"));
                 if (!"scroll".equals(event.get("type"))) continue;
                 int y = number(event.get("scrollY")), max = number(event.get("maxScrollY"));
                 if ("recorded".equals(event.get("disposition"))) {
@@ -86,7 +88,8 @@ final class DistanceReplay {
             int originShift = measurement.get("previousTarget") instanceof List<?> previousTarget &&
                     measurement.get("target") instanceof List<?> target
                     ? number(previousTarget.get(1)) - number(target.get(1)) : 0;
-            var estimate = pixelsOnly && swipeLength > 0 ? ScrollMotion.Estimate.gesture(swipeLength + 1)
+            var estimate = revealTravel > 0 ? ScrollMotion.Estimate.gesture(revealTravel)
+                    : pixelsOnly && swipeLength > 0 ? ScrollMotion.Estimate.gesture(swipeLength + 1)
                     : motion.distance(evidence, originShift, swipeLength + 1);
             String interval = estimate != null && estimate.checkPixels() ? estimate.low() + ".." + estimate.high() : "-";
             motion.checkpoint(old == null ? null : number(old));

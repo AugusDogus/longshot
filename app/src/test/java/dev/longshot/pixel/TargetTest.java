@@ -273,4 +273,26 @@ public class TargetTest {
         pip.offset(0, 1000);
         assertEquals(new PointF(540, Target.swipeY(bounds)), target.swipeStart(bounds, 752, 42, List.of(pip)));
     }
+
+    @Test public void findsClippedWebContentBelowAReportedEnd() {
+        Rect window = new Rect(0, 0, 1080, 2400);
+        Rect viewport = new Rect(0, 283, 1080, 2190);
+        var web = FakeTree.node(viewport, ACTION_SCROLL_UP);
+        web.setClassName("android.webkit.WebView");
+        var clipped = FakeTree.child(web, FakeTree.node(new Rect(28, 2190, 1050, 2190)));
+        clipped.setVisibleToUser(false);
+        clipped.addAction(ACTION_SHOW_ON_SCREEN);
+        clipped.getExtras().putInt("AccessibilityNodeInfo.unclippedBottom", 2516);
+        assertEquals(clipped, select(web, window).webContentBelow(viewport, 8, 760));
+        assertNull(select(web, window).webContentBelow(viewport, 8, 300));
+
+        clipped.getExtras().putInt("AccessibilityNodeInfo.unclippedBottom", 2194);
+        assertNull(select(web, window).webContentBelow(viewport, 8, 760));
+
+        var nested = FakeTree.child(web, FakeTree.node(new Rect(0, 1460, 1080, 2190), ACTION_SCROLL_UP));
+        var innerContent = FakeTree.child(nested, FakeTree.node(new Rect(28, 2190, 1050, 2190)));
+        innerContent.addAction(ACTION_SHOW_ON_SCREEN);
+        innerContent.getExtras().putInt("AccessibilityNodeInfo.unclippedBottom", 2400);
+        assertNull(select(web, window).webContentBelow(viewport, 8, 760));
+    }
 }

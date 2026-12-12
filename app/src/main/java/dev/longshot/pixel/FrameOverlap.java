@@ -127,30 +127,36 @@ final class FrameOverlap {
 
     private static Alignment gestureAlignment(int maxTravel, Sample before, Sample after) {
         if (maxTravel <= 0 || before == null || after == null || before.left != after.left ||
-                before.right != after.right || before.top != after.top || before.bottom != after.bottom) return null;
-        int height = before.rowHashes.length;
-        int limit = maxGestureTravel(height);
-        if (limit < 0) return null;
+                before.right != after.right) return null;
+        int beforeLimit = maxGestureTravel(before.bottom - before.top);
+        int afterLimit = maxGestureTravel(after.bottom - after.top);
+        if (beforeLimit < 0 || afterLimit < 0) return null;
         // An unchanged viewport cannot extend the image. The existing capture is still valid.
-        int inset = height / 4;
-        if (Arrays.equals(before.rowHashes, inset, height - inset, after.rowHashes, inset, height - inset))
+        int sharedTop = Math.max(before.top, after.top), sharedBottom = Math.min(before.bottom, after.bottom);
+        int inset = (sharedBottom - sharedTop) / 4;
+        if (sharedBottom - sharedTop >= EXACT_BAND &&
+                Arrays.equals(before.rowHashes, sharedTop + inset - before.top, sharedBottom - inset - before.top,
+                        after.rowHashes, sharedTop + inset - after.top, sharedBottom - inset - after.top))
             return new Alignment(0, null);
 
+        int height = after.rowHashes.length;
         boolean[] detail = new boolean[height - HALF_EXACT_BAND + 1];
         for (int row = 0; row < detail.length; row++) detail[row] = detailed(after, row);
         int[] differences = new int[height + 1];
         Alignment winner = null;
         // Search for competing matches even outside the gesture range, but only accept
         // one forward displacement within it. Fixed content can persist at zero shift.
-        for (int shift = -limit; shift <= limit; shift++) {
-            if (shift == 0) continue;
+        for (int shift = -afterLimit; shift <= beforeLimit; shift++) {
+            // The row arrays can have different screen origins when browser controls settle.
+            int distance = shift + before.top - after.top;
+            if (distance == 0) continue;
             int start = matchingBand(before, after, shift, detail, differences);
             if (start < 0) continue;
             int center = start + HALF_EXACT_BAND;
-            if (winner != null || shift < 0 || shift > maxTravel || repeated(before, start + shift) ||
+            if (winner != null || distance < 0 || distance > maxTravel || repeated(before, start + shift) ||
                     repeated(after, start) || !exactPixels(before, center - GESTURE_SEAM_RADIUS + shift,
                             after, center - GESTURE_SEAM_RADIUS, 2 * GESTURE_SEAM_RADIUS)) return null;
-            winner = new Alignment(shift, after.top + center);
+            winner = new Alignment(distance, after.top + center);
         }
         return winner;
     }

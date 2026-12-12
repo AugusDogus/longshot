@@ -28,6 +28,7 @@ public final class CaptureService extends AccessibilityService {
     private LinearLayout bar;
     private WindowManager windows;
     private Target target;
+    private AccessibilityNodeInfo offscreenWebContent;
     private Frames frames;
     private Viewport previous;
     private ScrollMotion motion;
@@ -37,7 +38,7 @@ public final class CaptureService extends AccessibilityService {
     private long lastScroll, framed, overscrollDeadline;
     private File directory;
     private int generation, count, maxSwipeTravel;
-    private boolean continuous, swipeCanReachEnd;
+    private boolean continuous, swipeCanReachEnd, revealingWebContent;
     private DebugTrace trace;
 
     @Override protected void onServiceConnected() {
@@ -248,6 +249,8 @@ public final class CaptureService extends AccessibilityService {
         lastScroll = 0;
         overscrollDeadline = 0;
         swipeCanReachEnd = false;
+        offscreenWebContent = null;
+        revealingWebContent = false;
         maxSwipeTravel = 0;
         if (target.window().isEmpty()) {
             String why = "This app has no visible window.";
@@ -278,6 +281,13 @@ public final class CaptureService extends AccessibilityService {
         if (previous == null) { finishStep("no_scroll_area", "This app didn’t expose a scroll area. Save the current screenshot."); return; }
         if (motion.otherScroller()) { finishStep("other_scroller", OTHER_SCROLLER); return; }
         Rect r = previous.bounds();
+        revealingWebContent = offscreenWebContent != null;
+        if (revealingWebContent) {
+            AccessibilityNodeInfo content = offscreenWebContent;
+            offscreenWebContent = null;
+            revealWebContent(content, r);
+            return;
+        }
         float start = Target.swipeY(r);
         // Stop at the end of a reported range. Dragging past it can close an overlay, such as
         // Google's AI Mode pane, and move the page under the next frame.
@@ -331,6 +341,23 @@ public final class CaptureService extends AccessibilityService {
         }, ui);
         if (!accepted) failed.onCancelled(null);
     }
+
+    private void revealWebContent(AccessibilityNodeInfo content, Rect bounds) {
+        maxSwipeTravel = FrameOverlap.maxGestureTravel(bounds.height());
+        overscrollDeadline = 0;
+        swipeCanReachEnd = false;
+        show(Stage.READING);
+        // Ask the web content to reveal the node without dragging past the range of a dismissible pane.
+        if (!content.refresh() || !content.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId())) {
+            finishStep("reveal_failed", "The page didn’t reveal the remaining content. Save the captured portion.");
+            return;
+        }
+        int token = generation;
+        if (BuildConfig.DEBUG && trace != null)
+            trace.event("reveal_web_content", "maxTravel", maxSwipeTravel);
+        ui.postDelayed(() -> shoot(token, 0, 0), 450);
+    }
+
     private void shoot(int token, int retry, int settle) {
         if (token != generation) return;
         AccessibilityWindowInfo window = matchingWindow();
@@ -354,7 +381,7 @@ public final class CaptureService extends AccessibilityService {
         int originShift = previous == null || current == null ? 0 : previous.bounds().top - current.bounds().top;
         boolean movedOrigin = originShift != 0;
         boolean pixelsOnly = target.pixelsOnly();
-        ScrollMotion.Estimate estimate = pixelsOnly ? ScrollMotion.Estimate.gesture(maxSwipeTravel)
+        ScrollMotion.Estimate estimate = pixelsOnly || revealingWebContent ? ScrollMotion.Estimate.gesture(maxSwipeTravel)
                 : motion.distance(shift, originShift, maxSwipeTravel);
         if (settle < 6 && shift instanceof Viewport.Distance) {
             // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
@@ -368,7 +395,9 @@ public final class CaptureService extends AccessibilityService {
                 return;
             }
         }
-        boolean canScroll = current != null && !motion.atReportedBottom() &&
+        boolean atReportedEnd = motion.atReportedBottom() ||
+                (revealingWebContent && Integer.valueOf(0).equals(motion.remaining()));
+        boolean canScroll = current != null && !atReportedEnd &&
                 (pixelsOnly || Target.verticalScroll(target.node()) == Target.VerticalScroll.MORE);
         boolean smallMotion = estimate != null && !estimate.exactOverlap() && estimate.high() < maxSwipeTravel * 0.75;
         long stretchDelay = overscrollSettleDelay(current != null && (pixelsOnly || swipeCanReachEnd || !canScroll || smallMotion),
@@ -378,6 +407,8 @@ public final class CaptureService extends AccessibilityService {
             ui.postDelayed(() -> shoot(token, retry, settle), stretchDelay);
             return;
         }
+        AccessibilityNodeInfo nextWebContent = current == null || !atReportedEnd ? null :
+                target.webContentBelow(current.bounds(), dp(3), FrameOverlap.maxGestureTravel(current.bounds().height()));
         takeScreenshotOfWindow(target.id(), getMainExecutor(), new TakeScreenshotCallback() {
             @Override public void onFailure(int reason) {
                 if (token != generation) return;
@@ -441,7 +472,7 @@ public final class CaptureService extends AccessibilityService {
                         });
                         return;
                     }
-                    boolean offerMore = canScroll && session.hasScrollArea();
+                    boolean offerMore = (canScroll || nextWebContent != null) && session.hasScrollArea();
                     boolean rawWritten = written;
                     ui.post(() -> {
                         if (token != generation) return;
@@ -452,6 +483,7 @@ public final class CaptureService extends AccessibilityService {
                         if (result != Frames.Result.ADDED) { finishStep(result.name(), result.message); return; }
                         motion.confirmDistance(distance);
                         previous = current;
+                        offscreenWebContent = nextWebContent;
                         framed = SystemClock.uptimeMillis();
                         count++;
                         if (!offerMore) continuous = false;

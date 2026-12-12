@@ -151,6 +151,37 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         return area;
     }
 
+    AccessibilityNodeInfo webContentBelow(Rect viewport, int rounding, int maxTravel) {
+        if (node == null || !TextUtils.equals("android.webkit.WebView", node.getClassName())) return null;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(node);
+        Rect bounds = new Rect();
+        AccessibilityNodeInfo furthest = null;
+        int furthestBottom = viewport.bottom + rounding;
+        for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
+            AccessibilityNodeInfo child = queue.remove();
+            if (child != node) {
+                if (child.isScrollable() || verticalScroll(child) != VerticalScroll.NONE ||
+                        TextUtils.equals("android.webkit.WebView", child.getClassName())) continue;
+                child.getBoundsInScreen(bounds);
+                if (bounds.bottom < viewport.bottom || bounds.left >= viewport.right || bounds.right <= viewport.left)
+                    continue;
+                // Chromium keeps the original lower edge in the extras when clipping to its viewport.
+                int bottom = child.getExtras().getInt("AccessibilityNodeInfo.unclippedBottom", bounds.bottom);
+                if (bottom > furthestBottom && (long) bottom - viewport.bottom <= maxTravel &&
+                        child.getActionList().contains(ACTION_SHOW_ON_SCREEN)) {
+                    furthest = child;
+                    furthestBottom = bottom;
+                }
+            }
+            for (int i = 0; i < child.getChildCount() && seen + queue.size() < NODE_LIMIT; i++) {
+                AccessibilityNodeInfo descendant = child.getChild(i);
+                if (descendant != null) queue.add(descendant);
+            }
+        }
+        return furthest;
+    }
+
     static List<Rect> pictureInPictureAbove(AccessibilityWindowInfo target, List<AccessibilityWindowInfo> windows) {
         List<Rect> blocked = new ArrayList<>();
         for (AccessibilityWindowInfo window : windows) {
