@@ -8,6 +8,7 @@ import android.util.Size;
 import android.graphics.drawable.Drawable;
 import android.hardware.HardwareBuffer;
 import android.os.*;
+import android.util.Log;
 import android.view.*;
 import android.view.accessibility.*;
 import android.widget.*;
@@ -21,6 +22,7 @@ public final class CaptureService extends AccessibilityService {
     private void notifyConnectionChanged() {
         sendBroadcast(new android.content.Intent(CONNECTION_CHANGED).setPackage(getPackageName()));
     }
+    private static final String TAG = "Longshot";
     private enum Stage { OFF, ARMED, SCROLLING, READING, READY, FINISHED, SAVING, SAVED }
     private Stage stage = Stage.OFF;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -66,9 +68,9 @@ public final class CaptureService extends AccessibilityService {
             lastScroll = SystemClock.uptimeMillis();
             return;
         }
-        // Shortly after a frame, an offset with no delta can be a late report of where that frame was.
-        if (e.getScrollDeltaY() == -1 && SystemClock.uptimeMillis() - framed < LATE_OFFSET_MS &&
-                motion.rebase(e.getScrollDeltaX(), e.getScrollY(), e.getMaxScrollY())) return;
+        // Shortly after a frame, a report with no delta or a backward one can say late where that frame was.
+        if (SystemClock.uptimeMillis() - framed < LATE_OFFSET_MS &&
+                motion.rebase(e.getScrollDeltaX(), e.getScrollDeltaY(), e.getScrollY(), e.getMaxScrollY())) return;
         motion.record(e.getScrollDeltaX(), e.getScrollDeltaY(), e.getScrollY(), e.getMaxScrollY());
         lastScroll = SystemClock.uptimeMillis();
     }
@@ -342,10 +344,12 @@ public final class CaptureService extends AccessibilityService {
         ScrollMotion.Estimate estimate = webChromeConflict ?
                 motion.verifyWebDistance(previous.childDistance(current, dp(2)), maxSwipeTravel) :
                 motion.distance(shift, originShift, maxSwipeTravel);
-        // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
-        // While children agree on a shift that the offsets contradict, give them time to catch up.
-        if (webView && settle < 6 && (shift instanceof Viewport.Distance || webChromeConflict) &&
-                (estimate == null || (estimate.checkPixels() && estimate.low() == estimate.high()))) {
+        // While children agree on a shift that the scroll events contradict, give the events time
+        // to catch up: a native list can rebound after its last move, and Chrome can report a
+        // WebView's final offset a few hundred milliseconds after it stops. Only Chrome's offsets
+        // can still turn a pixel check of the children's shift into an exact distance.
+        if (settle < 6 && (shift instanceof Viewport.Distance || webChromeConflict) && (estimate == null ||
+                (webView && estimate.checkPixels() && estimate.low() == estimate.high()))) {
             ui.postDelayed(() -> shoot(token, retry, settle + 1), 200);
             return;
         }
@@ -379,6 +383,7 @@ public final class CaptureService extends AccessibilityService {
                     finishStep("The app window changed during capture.");
                     return;
                 }
+                String motionState = motion.toString();
                 motion.checkpoint();
                 framed = SystemClock.uptimeMillis();
                 Frames session = frames;
@@ -411,6 +416,8 @@ public final class CaptureService extends AccessibilityService {
                     ui.post(() -> {
                         if (token != generation) return;
                         motion.confirm(result == Frames.Result.ADDED ? distance : null);
+                        Log.d(TAG, "Frame " + count + ": " + result + ", distance " + distance + ", estimate " + estimate +
+                                ", children " + shift + ", origin shift " + originShift + ", " + motionState);
                         if (result != Frames.Result.ADDED) { finishStep(result.message); return; }
                         previous = current;
                         count++;
@@ -438,6 +445,7 @@ public final class CaptureService extends AccessibilityService {
         ui.postDelayed(() -> shoot(token, retry, settle + 1), Math.max(16, remaining));
     }
     private void finishStep(String why) {
+        Log.i(TAG, "Capture stopped after " + count + " frames: " + why);
         continuous = false;
         if (count == 0 && frames != null) {
             worker.execute(frames::close);

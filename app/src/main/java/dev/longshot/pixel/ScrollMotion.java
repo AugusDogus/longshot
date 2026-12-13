@@ -12,9 +12,9 @@ final class ScrollMotion {
     private int reportedY = -1, reportedMax;
     /** A frame was taken and its distance is still being measured. */
     private boolean measuring;
-    /** An offset report with no delta that arrived while {@link #measuring}. */
+    /** A late report that arrived while {@link #measuring}. */
     private Integer pendingY;
-    private int pendingMax;
+    private int pendingDy, pendingMax;
     /** The start offset came from a late report that no measured frame could confirm. */
     private boolean guessedStart;
     /**
@@ -22,6 +22,8 @@ final class ScrollMotion {
      * up to one CSS pixel from the on-screen shift of its children.
      */
     private final int slack;
+    /** How far scroll reports can trail the page when a frame is taken, within a pixel check's range. */
+    private static final int LATE_REPORT = 16;
     int revision;
 
     /**
@@ -71,6 +73,15 @@ final class ScrollMotion {
 
     boolean otherScroller() { return otherScroller; }
 
+    /** The reports since the last frame, for the service's log. */
+    @Override public String toString() {
+        return "reports " + (received ? (complete ? "deltas " + sum : "offsets") + " " + startOffset + "→" + endOffset
+                + " (first " + firstOffset + ", delta " + firstDelta + ")" : "none")
+                + (backwardsOffset ? ", backwards" : "") + (reverseDelta ? ", reversed" : "") + (rangeChanged ? ", range changed" : "")
+                + (horizontal ? ", horizontal" : "") + (otherScroller ? ", other scroller" : "")
+                + (parentScrolled ? ", parent scrolled" + (parentHasOffset ? " with offset" : "") : "") + ", max " + reportedMax;
+    }
+
     boolean atReportedBottom() { return atReportedBottom; }
 
     boolean hostReportedOffsetFreeMotion() {
@@ -94,7 +105,7 @@ final class ScrollMotion {
         if (reported == null || reported.low() <= slack || reported.high() > maxTravel ||
                 Math.abs((long) children.pixels() - reported.low()) > slack) return null;
         int low = Math.min(Math.min(children.pixels(), children.otherShift()), reported.low());
-        int high = Math.max(Math.max(children.pixels(), children.otherShift()), reported.high());
+        int high = Math.max(Math.max(children.pixels(), children.otherShift()), reported.low());
         return Estimate.between(low, high);
     }
 
@@ -150,7 +161,11 @@ final class ScrollMotion {
                         && !reverseDelta && !backwardsOffset && !rangeChanged
                         && Math.abs(absolute - delta) <= slack ? Estimate.between(absolute.intValue(), delta.intValue()) : null;
             }
-            return Estimate.exact(measured.intValue());
+            // Without children to corroborate them, scroll reports can be a little off when the
+            // frame is taken: Chrome's last offset can trail the page, and a native list can spring
+            // back before it reports that. The pixels pick the distance within that much.
+            int m = measured.intValue();
+            return complete ? Estimate.between(Math.max(1, m - LATE_REPORT), m) : Estimate.between(m, m + LATE_REPORT);
         }
         int shift = children.pixels();
         if (startOffset == null && firstOffset != null && endOffset != null && firstDelta > 0 &&
@@ -198,16 +213,19 @@ final class ScrollMotion {
     }
 
     /**
-     * Chrome can report a WebView's final offset, without a delta, after the frame was captured.
-     * Before the next swipe, such a report locates that frame. When the frame's offset is known
-     * from its measured distance, the report must match it; otherwise, as with a scroll by hand,
-     * it counts as motion. Returns false when the caller should record the report as motion.
+     * A view can report where a frame was only after it was captured: Chrome sends a WebView's
+     * final offset without a delta, and a native list reports the small spring back after a swipe.
+     * Before the next swipe, such a report, with no delta ({@code dy == -1}) or a backward one,
+     * locates that frame. When the frame's offset is known from its measured distance, the report
+     * must match it; otherwise, as with a scroll by hand, it counts as motion. Returns false when
+     * the caller should record the report as motion.
      */
-    boolean rebase(int dx, int y, int maxY) {
-        if (received || y < 0 || (dx != 0 && dx != -1)) return false;
+    boolean rebase(int dx, int dy, int y, int maxY) {
+        if (received || y < 0 || (dx != 0 && dx != -1) || (dy != -1 && dy >= 0)) return false;
         if (measuring) {
             // The frame's distance isn't known yet. Decide once it is.
             pendingY = y;
+            pendingDy = dy;
             pendingMax = maxY;
             return true;
         }
@@ -250,6 +268,6 @@ final class ScrollMotion {
         captured = checkpointStart != null && distance != null ? Integer.valueOf(checkpointStart + distance) : null;
         Integer late = pendingY;
         pendingY = null;
-        if (late != null && !rebase(-1, late, pendingMax)) record(-1, -1, late, pendingMax);
+        if (late != null && !rebase(-1, pendingDy, late, pendingMax)) record(-1, pendingDy, late, pendingMax);
     }
 }
