@@ -129,7 +129,7 @@ class CaptureApp : TearHostApp {
     /** The pixel check: frames show the true distance, which it finds when the range allows. */
     private fun resolve(estimate: ScrollMotion.Estimate, truth: Int): Int? {
         if (!estimate.checkPixels()) return estimate.low()
-        if (truth in estimate.low()..estimate.high() && estimate.high() - estimate.low() <= 20) return truth
+        if (truth in estimate.low()..estimate.high() && estimate.high() - estimate.low() <= 24) return truth
         return estimate.fallback()
     }
 

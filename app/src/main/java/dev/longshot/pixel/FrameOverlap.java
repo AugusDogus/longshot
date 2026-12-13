@@ -7,9 +7,9 @@ final class FrameOverlap {
     private static final int COLUMNS = 96, ROW_BLOCK = 16, ROW_STRIDE = 3, MIN_ROWS = 16;
     /**
      * The widest range worth checking: a report trailing the page by up to 16 pixels plus a CSS
-     * pixel of rounding below it, which is up to 4 pixels at the densest displays.
+     * pixel of rounding below it, up to 8 pixels at density 8.
      */
-    private static final int MAX_WINDOW = 20;
+    private static final int MAX_WINDOW = 24;
     private static final double MAX_ERROR = 3.0, MIN_MARGIN = 0.3, MAX_ERROR_RATIO = 0.6;
 
     interface Pixels {
