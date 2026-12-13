@@ -169,7 +169,7 @@ final class ScrollMotion {
             // Offsets also round on both ends.
             int m = measured.intValue();
             return complete ? Estimate.between(Math.max(1, m - LATE_REPORT), m)
-                    : Estimate.between(Math.max(1, m - slack), m - slack + LATE_REPORT);
+                    : Estimate.between(Math.max(1, m - slack), m + LATE_REPORT);
         }
         int shift = children.pixels();
         if (startOffset == null && firstOffset != null && endOffset != null && firstDelta > 0 &&

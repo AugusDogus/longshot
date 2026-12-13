@@ -6,10 +6,10 @@ import java.util.Arrays;
 final class FrameOverlap {
     private static final int COLUMNS = 96, ROW_BLOCK = 16, ROW_STRIDE = 3, MIN_ROWS = 16;
     /**
-     * The widest range worth checking. At density 3, a moving toolbar plus one CSS pixel of
-     * rounding on each side spans about ten pixels.
+     * The widest range worth checking: a report trailing the page by up to 16 pixels plus a CSS
+     * pixel of rounding below it, which is up to 4 pixels at the densest displays.
      */
-    private static final int MAX_WINDOW = 16;
+    private static final int MAX_WINDOW = 20;
     private static final double MAX_ERROR = 3.0, MIN_MARGIN = 0.3, MAX_ERROR_RATIO = 0.6;
 
     interface Pixels {
