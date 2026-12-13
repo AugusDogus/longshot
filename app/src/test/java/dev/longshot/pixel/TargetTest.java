@@ -274,6 +274,16 @@ public class TargetTest {
         assertEquals(new PointF(540, Target.swipeY(bounds)), target.swipeStart(bounds, 752, 42, List.of(pip)));
     }
 
+    @Test public void setsTheSwipeViewportAboveAFullWidthKeyboard() {
+        Rect area = new Rect(0, 272, 1080, 2400);
+        Rect keyboard = new Rect(0, 1630, 1080, 2400);
+        Rect visible = Target.swipeViewport(area, List.of(keyboard));
+        assertEquals(new Rect(0, 272, 1080, 1630), visible);
+        assertTrue(Target.swipeY(visible) < keyboard.top);
+        assertEquals(2400, area.bottom);
+        assertEquals(area, Target.swipeViewport(area, List.of(new Rect(500, 1200, 900, 1600))));
+    }
+
     @Test public void findsClippedWebContentBelowAReportedEnd() {
         Rect window = new Rect(0, 0, 1080, 2400);
         Rect viewport = new Rect(0, 283, 1080, 2190);

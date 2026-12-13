@@ -5,6 +5,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -18,12 +19,21 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
     enum Conflict implements Evidence { INSTANCE }
 
     static Viewport read(Target target) {
-        if (target.pixelsOnly()) return new Viewport(Target.pixelViewport(target.window()), Map.of());
+        return read(target, List.of());
+    }
+
+    static Viewport read(Target target, List<Rect> keyboards) {
+        if (target.pixelsOnly()) {
+            Rect bounds = Target.swipeViewport(Target.pixelViewport(target.window()), keyboards);
+            return bounds.isEmpty() ? null : new Viewport(bounds, Map.of());
+        }
         AccessibilityNodeInfo root = target.node();
         if (root == null || !root.refresh()) return null;
         Rect bounds = new Rect();
         root.getBoundsInScreen(bounds);
         if (!bounds.intersect(target.window())) return null;
+        bounds = Target.swipeViewport(bounds, keyboards);
+        if (bounds.isEmpty()) return null;
         Map<Anchor, Integer> tops = new HashMap<>();
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         queue.add(root);
@@ -49,12 +59,16 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
 
     /** Two distinct child positions must agree. Pinned children contribute no movement. */
     Evidence childDistance(Viewport next) {
+        return childDistance(next, 0);
+    }
+
+    Evidence childDistance(Viewport next, int stationaryTolerance) {
         Map<Integer, Set<Integer>> positions = new HashMap<>();
         for (var child : tops.entrySet()) {
             Integer newTop = next.tops.get(child.getKey());
             if (newTop == null) continue;
             int shift = child.getValue() - newTop;
-            if (shift > 0) positions.computeIfAbsent(shift, unused -> new HashSet<>()).add(newTop);
+            if (shift > stationaryTolerance) positions.computeIfAbsent(shift, unused -> new HashSet<>()).add(newTop);
         }
         // At a fractional display scale, Chrome rounds each child's screen position on its own,
         // so children that moved together can report shifts one pixel apart.

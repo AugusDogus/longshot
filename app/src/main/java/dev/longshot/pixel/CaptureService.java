@@ -243,7 +243,7 @@ public final class CaptureService extends AccessibilityService {
         if (BuildConfig.DEBUG && trace != null)
             trace.event("window", "id", target.id(), "bounds", DebugTrace.bounds(target.window()),
                     "targetClass", target.node() == null ? null : String.valueOf(target.node().getClassName()),
-                    "pixelsOnly", target.pixelsOnly());
+                    "pixelsOnly", target.pixelsOnly(), "density", getResources().getDisplayMetrics().density);
         motion = new ScrollMotion(getResources().getDisplayMetrics().density);
         previous = null;
         lastScroll = 0;
@@ -280,7 +280,10 @@ public final class CaptureService extends AccessibilityService {
         if (window == null) { finishStep("window_changed", "The app window changed. Save the captured portion."); return; }
         if (previous == null) { finishStep("no_scroll_area", "This app didn’t expose a scroll area. Save the current screenshot."); return; }
         if (motion.otherScroller()) { finishStep("other_scroller", OTHER_SCROLLER); return; }
-        Rect r = previous.bounds();
+        var windowsOnDisplay = getWindows();
+        var keyboards = Target.obstaclesAbove(window, windowsOnDisplay, true);
+        Rect r = Target.swipeViewport(previous.bounds(), keyboards);
+        if (r.isEmpty()) { finishStep("no_clear_swipe", "Couldn’t find a clear place to scroll. Save the captured portion."); return; }
         revealingWebContent = offscreenWebContent != null;
         if (revealingWebContent) {
             AccessibilityNodeInfo content = offscreenWebContent;
@@ -289,14 +292,22 @@ public final class CaptureService extends AccessibilityService {
             return;
         }
         float start = Target.swipeY(r);
+        // Touch exploration consumes a one-finger drag. Parallel fingers leave it a normal scroll.
+        boolean touchExploration = getSystemService(AccessibilityManager.class).isTouchExplorationEnabled();
         // Stop at the end of a reported range. Dragging past it can close an overlay, such as
         // Google's AI Mode pane, and move the page under the next frame.
         Integer remaining = motion.remaining();
+        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        // Touch exploration delays passing the drag through until it detects the two fingers moving.
+        int gestureSlop = touchExploration ? 4 * slop : slop;
         float end = remaining == null ? r.top + r.height() * 0.33f :
-                Math.max(r.top + r.height() * 0.33f, start - remaining - ViewConfiguration.get(this).getScaledTouchSlop());
+                Math.max(r.top + r.height() * 0.33f, start - remaining - gestureSlop);
         if (target.pixelsOnly()) end = Math.max(end, start - FrameOverlap.maxGestureTravel(r.height()) + 1);
         float length = start - end;
-        PointF touch = target.swipeStart(r, length, dp(16), Target.pictureInPictureAbove(window, getWindows()));
+        int spacing = touchExploration ? Math.min(dp(24), r.width() / 8) : 0;
+        var obstacles = Target.obstaclesAbove(window, windowsOnDisplay, false);
+        obstacles.addAll(keyboards);
+        PointF touch = target.swipeStart(r, length, dp(16) + spacing, obstacles);
         if (touch == null) { finishStep("no_clear_swipe", "Couldn’t find a clear place to scroll. Save the captured portion."); return; }
         float x = touch.x, releaseY = touch.y - length;
         maxSwipeTravel = (int) Math.ceil(length) + 1; // The release creeps one extra pixel.
@@ -306,27 +317,33 @@ public final class CaptureService extends AccessibilityService {
         if (BuildConfig.DEBUG && trace != null)
             trace.event("swipe", "window", DebugTrace.bounds(target.window()), "target", DebugTrace.bounds(r),
                     "x", x, "startY", touch.y, "endY", releaseY, "length", length,
-                    "holdEndY", releaseY - 1, "swipeMs", 320, "holdMs", 120, "remaining", remaining);
-        Path path = new Path();
-        path.moveTo(x, touch.y);
-        path.lineTo(x, releaseY);
+                    "holdEndY", releaseY - 1, "swipeMs", 320, "holdMs", 120, "remaining", remaining,
+                    "fingers", touchExploration ? 2 : 1);
         // Hold the endpoint briefly to release with zero velocity and leave a reliable overlap.
-        GestureDescription.StrokeDescription swipe = new GestureDescription.StrokeDescription(path, 0, 320, true);
+        float firstX = x - spacing;
+        var swipe = new GestureDescription.StrokeDescription(verticalPath(firstX, touch.y, releaseY), 0, 320, true);
+        var second = touchExploration ?
+                new GestureDescription.StrokeDescription(verticalPath(x + spacing, touch.y, releaseY), 0, 320, true) : null;
+        var drag = new GestureDescription.Builder().addStroke(swipe);
+        if (second != null) drag.addStroke(second);
         int token = generation;
         GestureResultCallback failed = new GestureResultCallback() {
             @Override public void onCancelled(GestureDescription gesture) {
                 if (token == generation) finishStep("swipe_interrupted", "The swipe was interrupted. Save the captured portion.");
             }
         };
-        boolean accepted = dispatchGesture(new GestureDescription.Builder().addStroke(swipe).build(), new GestureResultCallback() {
+        boolean accepted = dispatchGesture(drag.build(), new GestureResultCallback() {
             @Override public void onCompleted(GestureDescription gesture) {
                 if (token != generation) return;
                 show(Stage.READING);
                 // A stationary pointer injects no moves. ScrollView, which React Native lists use,
                 // reads its fling velocity before it records the lift, so it would fling at the
                 // swipe's speed. Creeping one pixel keeps the latest samples near zero velocity.
-                Path hold = new Path(); hold.moveTo(x, releaseY); hold.lineTo(x, releaseY - 1);
-                GestureDescription release = new GestureDescription.Builder().addStroke(swipe.continueStroke(hold, 0, 120, false)).build();
+                var releases = new GestureDescription.Builder().addStroke(
+                        swipe.continueStroke(verticalPath(firstX, releaseY, releaseY - 1), 0, 120, false));
+                if (second != null) releases.addStroke(
+                        second.continueStroke(verticalPath(x + spacing, releaseY, releaseY - 1), 0, 120, false));
+                GestureDescription release = releases.build();
                 if (!dispatchGesture(release, new GestureResultCallback() {
                     @Override public void onCompleted(GestureDescription g) {
                         if (token != generation) return;
@@ -340,6 +357,13 @@ public final class CaptureService extends AccessibilityService {
             @Override public void onCancelled(GestureDescription gesture) { failed.onCancelled(gesture); }
         }, ui);
         if (!accepted) failed.onCancelled(null);
+    }
+
+    private static Path verticalPath(float x, float from, float to) {
+        Path path = new Path();
+        path.moveTo(x, from);
+        path.lineTo(x, to);
+        return path;
     }
 
     private void revealWebContent(AccessibilityNodeInfo content, Rect bounds) {
@@ -369,7 +393,7 @@ public final class CaptureService extends AccessibilityService {
         }
         if (count == 0 && settle > 0 && target.node() == null) target = Target.select(window);
         int revision = motion.revision;
-        Viewport current = Viewport.read(target);
+        Viewport current = Viewport.read(target, Target.obstaclesAbove(window, getWindows(), true));
         if (count == 0 && (current == null || target.pixelsOnly()) && settle < 3) {
             // Quick Tap can restore the window before its scrollable accessibility nodes are ready.
             target = new Target(target.id(), target.window(), null);
@@ -381,9 +405,11 @@ public final class CaptureService extends AccessibilityService {
         int originShift = previous == null || current == null ? 0 : previous.bounds().top - current.bounds().top;
         boolean movedOrigin = originShift != 0;
         boolean pixelsOnly = target.pixelsOnly();
-        ScrollMotion.Estimate estimate = pixelsOnly || revealingWebContent ? ScrollMotion.Estimate.gesture(maxSwipeTravel)
-                : motion.distance(shift, originShift, maxSwipeTravel);
-        if (settle < 6 && shift instanceof Viewport.Distance) {
+        boolean webChromeConflict = target.webView() && shift == Viewport.Conflict.INSTANCE && !movedOrigin;
+        ScrollMotion.Estimate estimate = pixelsOnly || revealingWebContent ? ScrollMotion.Estimate.gesture(maxSwipeTravel) :
+                webChromeConflict ? motion.verifyWebDistance(previous.childDistance(current, dp(2)), maxSwipeTravel) :
+                        motion.distance(shift, originShift, maxSwipeTravel);
+        if (settle < 6 && (shift instanceof Viewport.Distance || webChromeConflict)) {
             // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
             // While children agree on a shift that the offsets contradict, give them time to catch up.
             if (estimate == null || (!estimate.exactOverlap() && estimate.checkPixels() && estimate.low() == estimate.high())) {

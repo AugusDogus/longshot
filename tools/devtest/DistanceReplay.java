@@ -45,18 +45,20 @@ final class DistanceReplay {
         }
         Map<Integer, Integer> measurements = new HashMap<>();
         boolean pixelsOnly = false, webView = false;
+        float density = 2.625f; // Original Pixel 7 traces omitted density.
         for (int i = 0; i < events.size(); i++) {
             var event = (Map<?, ?>) events.get(i);
             if ("window".equals(event.get("type"))) {
                 pixelsOnly = Boolean.TRUE.equals(event.get("pixelsOnly"));
                 webView = "android.webkit.WebView".equals(event.get("targetClass"));
+                if (event.get("density") instanceof Number value) density = value.floatValue();
             }
             if ("measurement".equals(event.get("type"))) measurements.put(number(event.get("step")), i);
             if ("swipe".equals(event.get("type")) || "reveal_web_content".equals(event.get("type")))
                 frames.putIfAbsent(number(event.get("step")), Map.of());
         }
 
-        ScrollMotion motion = new ScrollMotion(2.625f); // Pixel 7 corpus
+        ScrollMotion motion = new ScrollMotion(density);
         Checker.Frame previous = null;
         FrameOverlap.Sample previousSample = null;
         int eventIndex = 0, selectedDelta = 0, offsetBefore = -1, latestOffset = -1;
@@ -87,12 +89,14 @@ final class DistanceReplay {
                 }
             }
             var measurement = end < 0 ? Map.of() : (Map<?, ?>) events.get(end);
-            Viewport.Evidence evidence = end < 0 ? Viewport.Missing.INSTANCE : children(measurement);
+            Viewport.Evidence evidence = end < 0 ? Viewport.Missing.INSTANCE : children(measurement, 0);
             int originShift = measurement.get("previousTarget") instanceof List<?> previousTarget &&
                     measurement.get("target") instanceof List<?> target
                     ? number(previousTarget.get(1)) - number(target.get(1)) : 0;
             var estimate = revealTravel > 0 ? ScrollMotion.Estimate.gesture(revealTravel)
                     : pixelsOnly && swipeLength > 0 ? ScrollMotion.Estimate.gesture(swipeLength + 1)
+                    : webView && evidence == Viewport.Conflict.INSTANCE && originShift == 0
+                    ? motion.verifyWebDistance(children(measurement, Math.round(2 * density)), swipeLength + 1)
                     : motion.distance(evidence, originShift, swipeLength + 1);
             String interval = estimate != null && estimate.checkPixels() ? estimate.low() + ".." + estimate.high() : "-";
             motion.checkpoint(old == null ? null : number(old));
@@ -192,7 +196,7 @@ final class DistanceReplay {
         return cache;
     }
 
-    private static Viewport.Evidence children(Map<?, ?> measurement) {
+    private static Viewport.Evidence children(Map<?, ?> measurement, int stationaryTolerance) {
         Map<Viewport.Anchor, Integer> before = new HashMap<>(), after = new HashMap<>();
         for (Object item : (List<?>) measurement.get("childTopsBeforeAfter")) {
             var pair = (List<?>) item;
@@ -200,7 +204,8 @@ final class DistanceReplay {
             before.put(anchor, number(pair.get(0)));
             after.put(anchor, number(pair.get(1)));
         }
-        var result = new Viewport(null, before).childDistance(new Viewport(null, after));
+        var result = new Viewport(null, before).childDistance(new Viewport(null, after), stationaryTolerance);
+        if (stationaryTolerance > 0) return result;
         if (result instanceof Viewport.Distance shift) {
             if (measurement.get("childDistance") == null || shift.pixels() != number(measurement.get("childDistance")))
                 throw new IllegalArgumentException("Recorded child distance differs from replay: " + measurement);

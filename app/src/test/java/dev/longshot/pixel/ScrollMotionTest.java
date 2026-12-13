@@ -67,6 +67,20 @@ public class ScrollMotionTest {
         assertNull(motion.distance(Viewport.Missing.INSTANCE, 4, 724));
     }
 
+    @Test public void webConflictRecoveryRequiresTheDocumentOffsetAndAPixelCheck() {
+        var motion = new ScrollMotion(2.225f);
+        motion.record(-1, -1, 716, 2564);
+        motion.checkpoint();
+        motion.recordOtherScroller(true, false, 191);
+        motion.record(-1, -1, 1422, 2564);
+        assertEquals(ScrollMotion.Estimate.between(706, 708),
+                motion.verifyWebDistance(new Viewport.Distance(708, 4, 707), 726));
+        assertNull(motion.verifyWebDistance(children(690), 726));
+        assertNull(motion.verifyWebDistance(children(708), 700));
+        motion.recordOtherScroller(false, true, 4);
+        assertNull(motion.verifyWebDistance(children(708), 726));
+    }
+
     @Test public void checksRoundedChildPositionsWhenTheWebViewportMovesByTwoPixels() {
         var motion = new ScrollMotion(2.625f);
         motion.recordOtherScroller(true, false, 3);

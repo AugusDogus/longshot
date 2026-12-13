@@ -186,13 +186,26 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         return furthest;
     }
 
-    static List<Rect> pictureInPictureAbove(AccessibilityWindowInfo target, List<AccessibilityWindowInfo> windows) {
+    static Rect swipeViewport(Rect area, List<Rect> keyboards) {
+        Rect visible = new Rect(area);
+        for (Rect keyboard : keyboards) {
+            if (Rect.intersects(visible, keyboard) && keyboard.left <= visible.left && keyboard.right >= visible.right)
+                visible.bottom = Math.max(visible.top, keyboard.top);
+        }
+        return visible;
+    }
+
+    static List<Rect> obstaclesAbove(AccessibilityWindowInfo target, List<AccessibilityWindowInfo> windows,
+                                     boolean keyboards) {
         List<Rect> blocked = new ArrayList<>();
         for (AccessibilityWindowInfo window : windows) {
-            if (!window.isInPictureInPictureMode() || window.getDisplayId() != target.getDisplayId() ||
+            boolean matches = keyboards ? window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD :
+                    window.isInPictureInPictureMode();
+            if (!matches || window.getDisplayId() != target.getDisplayId() ||
                     window.getLayer() <= target.getLayer()) continue;
-            Rect bounds = new Rect();
-            window.getBoundsInScreen(bounds);
+            Region region = new Region();
+            window.getRegionInScreen(region);
+            Rect bounds = region.getBounds();
             if (!bounds.isEmpty()) blocked.add(bounds);
         }
         return blocked;

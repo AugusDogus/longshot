@@ -44,6 +44,13 @@ public class ViewportTest {
         assertEquals(Viewport.Conflict.INSTANCE, before.childDistance(after));
     }
 
+    @Test public void canIgnoreSmallDriftInPinnedChromeWhenCorroboratingAPageShift() {
+        var before = at(Map.of(first, 1803, second, 1600, third, 2039, fourth, 2016));
+        var after = at(Map.of(first, 1095, second, 893, third, 2037, fourth, 2014));
+        assertEquals(Viewport.Conflict.INSTANCE, before.childDistance(after));
+        assertEquals(new Viewport.Distance(707, 1, 708), before.childDistance(after, 4));
+    }
+
     private Viewport.Anchor row(String id, String label) {
         return new Viewport.Anchor(null, label, id, 0, 140, 68);
     }

@@ -90,6 +90,17 @@ final class ScrollMotion {
         return distance(geometry, movedOrigin ? Integer.MAX_VALUE : 0, 0);
     }
 
+    Estimate verifyWebDistance(Viewport.Evidence geometry, int maxTravel) {
+        if (!(geometry instanceof Viewport.Distance children) || startOffset == null || complete ||
+                backwardsOffset || reverseDelta) return null;
+        Estimate reported = distance(Viewport.Missing.INSTANCE, 0, maxTravel);
+        if (reported == null || reported.low() <= slack || reported.high() > maxTravel ||
+                Math.abs((long) children.pixels() - reported.low()) > slack) return null;
+        int low = Math.min(Math.min(children.pixels(), children.otherShift()), reported.low());
+        int high = Math.max(Math.max(children.pixels(), children.otherShift()), reported.high());
+        return Estimate.between(low, high);
+    }
+
     Estimate distance(Viewport.Evidence geometry, int originShift, int maxTravel) {
         if (otherScroller || horizontal || geometry == Viewport.Conflict.INSTANCE) return null;
         Viewport.Distance children = geometry instanceof Viewport.Distance d ? d : null;
