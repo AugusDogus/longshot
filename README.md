@@ -21,11 +21,17 @@ The setup video uses an Android emulator to demonstrate the Quick Tap settings a
 
 ## Capture limits
 
-Longshot captures the selected app window, including pinned content. Android blocks screenshots of protected windows. Longshot measures vertical movement using the app's accessibility data. When an app exposes only window containers, Longshot can extend the capture if it finds a unique, exact overlap after a swipe. If it cannot verify the movement, you can save the portion already captured. The working image limit is 192 MiB of RGB scanlines.
+Longshot captures the selected app window, including pinned content. Android blocks screenshots of protected windows. To extend the image, the app needs an accessible vertical scroll area and a measurable scroll distance. When the app's measurements leave a few pixels of doubt, Longshot compares the frames to pick the distance. If it cannot verify the movement, you can save the portion already captured. The working image limit is 192 MiB of RGB scanlines.
 
 ## Build
 
 With JDK 17 and Android SDK 35 installed, run `./gradlew assembleDebug testDebugUnitTest lintDebug`. The development APK is under `app/build/outputs/apk/debug/`.
+
+## Test on a device
+
+`./gradlew connectedDebugAndroidTest` captures test lists on a connected emulator or phone with the real service: a plain list, continuous capture, a bottom sheet, a dialog, and a list above the keyboard. Each test compares every row of the saved image with the list's own drawing, so a repeated or missing row fails it. The tests turn the Longshot accessibility service on and restore the previous setting afterwards. Set `ANDROID_SERIAL` to pick a device. A failing test prints the service's log, which records each frame's distance and why a capture stopped (`adb logcat -s Longshot`).
+
+`tools/tear-capture` checks the scroll measurement with [Tear](https://github.com/anomalyco/tear): it drives `ScrollMotion` with Chrome offsets that arrive late, native lists that rebound and scrolls by hand, in thousands of orders, and fails if a capture would join frames at a wrong distance or stop while the evidence agrees. With a Tear checkout in `TEAR_HOME` and `tear` on your `PATH`, run `tools/tear-capture/run.sh --runs 2000`. A failure prints a shrunk sequence and a replay token.
 
 <details>
 <summary>Tests and device verification</summary>
@@ -49,6 +55,6 @@ In the A14 APK, `ScrollInfoExtractor` queries Samsung's `SemRemoteAppDataExtract
 
 I decompiled the One UI client and dispatcher from the published framework JAR and the distance estimator from the Galaxy A14 APK. The client forwards requests to Samsung’s S Pen gesture service. That service checks permission and routes a request through WindowManager to the target process. There, the dispatcher reads the actual view hierarchy, including child identities and screen bounds, and reads `WebView.getScrollY()` for WebViews. In the A14 capture app, `ScrollableAreaDetector.estimateScrolledHeight` follows a child across a swipe and subtracts its new top from its old top. [Framework binary](https://github.com/488315/samsung_framework/blob/30cd25b68f67be792ab78fb46fb9f63af0964522/framework.jar) · [System service](https://github.com/488315/samsung_framework/blob/30cd25b68f67be792ab78fb46fb9f63af0964522/services/sources/com/android/server/smartclip/SpenGestureManagerService.java)
 
-LSPatch operates on each APK it patches. Applying it to Longshot alone would leave the Pixel system service and the target apps without Samsung’s request handlers. Version 0.2 implements the child-displacement calculation with Android accessibility nodes and uses the selected node’s scroll events to obtain pixel deltas or successive absolute positions. It requires two identifiable children at distinct positions to agree when using child geometry. It uses the measured displacement to join screenshots, with no image matching. Missing or contradictory measurements end the scroll session and leave the captured portion available to save. [Android scroll event fields](https://developer.android.com/reference/android/view/accessibility/AccessibilityRecord#getScrollDeltaY()) · [LSPatch scope](https://github.com/LSPosed/LSPatch#introduction)
+LSPatch operates on each APK it patches. Applying it to Longshot alone would leave the Pixel system service and the target apps without Samsung’s request handlers. Version 0.2 implements the child-displacement calculation with Android accessibility nodes and uses the selected node’s scroll events to obtain pixel deltas or successive absolute positions. It requires two identifiable children at distinct positions to agree when using child geometry. It uses the measured displacement to join screenshots. When the measurements disagree by a few pixels, as Chrome's rounded offsets can, it compares the frames only within that range. Missing or contradictory measurements end the scroll session and leave the captured portion available to save. [Android scroll event fields](https://developer.android.com/reference/android/view/accessibility/AccessibilityRecord#getScrollDeltaY()) · [LSPatch scope](https://github.com/LSPosed/LSPatch#introduction)
 
 </details>
