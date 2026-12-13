@@ -1,5 +1,6 @@
 package dev.longshot.pixel;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
@@ -73,6 +74,7 @@ public final class CaptureFixture extends Activity {
         return page;
     }
 
+    @SuppressLint("SetTextI18n") // Fixed labels, whatever the device's locale.
     private ScrollView rows(String label, int count) {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.WHITE);
