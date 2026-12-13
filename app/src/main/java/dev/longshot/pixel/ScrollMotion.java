@@ -84,6 +84,9 @@ final class ScrollMotion {
 
     boolean atReportedBottom() { return atReportedBottom; }
 
+    /** A frame was taken and its distance is still being measured. */
+    boolean measuring() { return measuring; }
+
     boolean hostReportedOffsetFreeMotion() {
         return parentScrolled && !parentHasOffset;
     }
@@ -99,13 +102,12 @@ final class ScrollMotion {
     }
 
     Estimate verifyWebDistance(Viewport.Evidence geometry, int maxTravel) {
-        if (!(geometry instanceof Viewport.Distance children) || startOffset == null || complete ||
-                backwardsOffset || reverseDelta) return null;
-        Estimate reported = estimate(Viewport.Missing.INSTANCE, 0, maxTravel);
-        if (reported == null || reported.low() <= slack || reported.high() > maxTravel ||
-                Math.abs((long) children.pixels() - reported.low()) > slack) return null;
-        int low = Math.min(Math.min(children.pixels(), children.otherShift()), reported.low());
-        int high = Math.max(Math.max(children.pixels(), children.otherShift()), reported.low());
+        if (!(geometry instanceof Viewport.Distance children) || startOffset == null || endOffset == null || complete ||
+                backwardsOffset || reverseDelta || estimate(Viewport.Missing.INSTANCE, 0, maxTravel) == null) return null;
+        long offsets = (long) endOffset - startOffset;
+        if (offsets <= slack || offsets > maxTravel || Math.abs(children.pixels() - offsets) > slack) return null;
+        int low = (int) Math.min(Math.min(children.pixels(), children.otherShift()), offsets);
+        int high = (int) Math.max(Math.max(children.pixels(), children.otherShift()), offsets);
         return Estimate.between(low, high);
     }
 
@@ -164,8 +166,10 @@ final class ScrollMotion {
             // Without children to corroborate them, scroll reports can be a little off when the
             // frame is taken: Chrome's last offset can trail the page, and a native list can spring
             // back before it reports that. The pixels pick the distance within that much.
+            // Offsets also round on both ends.
             int m = measured.intValue();
-            return complete ? Estimate.between(Math.max(1, m - LATE_REPORT), m) : Estimate.between(m, m + LATE_REPORT);
+            return complete ? Estimate.between(Math.max(1, m - LATE_REPORT), m)
+                    : Estimate.between(Math.max(1, m - slack), m - slack + LATE_REPORT);
         }
         int shift = children.pixels();
         if (startOffset == null && firstOffset != null && endOffset != null && firstDelta > 0 &&

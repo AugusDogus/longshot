@@ -20,7 +20,10 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import androidx.test.core.app.ActivityScenario;
@@ -117,12 +120,12 @@ public class CaptureTest {
                 window.set(screenBounds(activity.target().getRootView()));
                 content.set(activity.content());
             });
-            long started = System.currentTimeMillis() / 1000;
+            long newestBefore = newestImage(app.getContentResolver());
             app.startActivity(new Intent(app, CaptureShortcutActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
 
             await("Longshot to take the first frame", 10_000, () -> button("More") != null || button("Save") != null);
             if (continuous) {
-                click(button("More"), AccessibilityNodeInfo.ACTION_LONG_CLICK);
+                holdAndRelease(button("More"));
             } else {
                 for (int step = 0; step < 40 && button("More") != null; step++) {
                     click(button("More"), AccessibilityNodeInfo.ACTION_CLICK);
@@ -132,7 +135,7 @@ public class CaptureTest {
             await("the capture to reach the end", 90_000, () -> button("More") == null && button("Save") != null);
             click(button("Save"), AccessibilityNodeInfo.ACTION_CLICK);
 
-            Uri saved = awaitSavedImage(app.getContentResolver(), started);
+            Uri saved = awaitSavedImage(app.getContentResolver(), newestBefore);
             try {
                 Bitmap image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(app.getContentResolver(), saved),
                         (decoder, info, source) -> decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
@@ -198,14 +201,45 @@ public class CaptureTest {
         assertTrue("Longshot's button accepts the action", button.performAction(action));
     }
 
-    private static Uri awaitSavedImage(ContentResolver resolver, long since) {
+    /**
+     * Holds More like a finger, past the long-press timeout, then lifts. Android drops a swipe
+     * injected while a finger is down, so continuous capture must wait for the lift to start.
+     */
+    private static void holdAndRelease(AccessibilityNodeInfo more) {
+        assertNotNull("Longshot's More button", more);
+        Rect bounds = new Rect();
+        more.getBoundsInScreen(bounds);
+        long down = SystemClock.uptimeMillis();
+        inject(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0));
+        SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 400);
+        assertNotNull("capture waits for the finger to lift", button("More"));
+        long up = SystemClock.uptimeMillis();
+        inject(MotionEvent.obtain(down, up, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0));
+        await("continuous capture to start after the lift", 5_000, () -> button("Stop") != null || button("More") == null);
+    }
+
+    private static void inject(MotionEvent event) {
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        assertTrue("touch injected", automation.injectInputEvent(event, true));
+        event.recycle();
+    }
+
+    /** The newest image ID, so the test only ever reads and deletes the image it saved. */
+    private static long newestImage(ContentResolver resolver) {
+        try (Cursor row = resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                new String[] {MediaStore.Images.Media._ID}, null, null, MediaStore.Images.Media._ID + " DESC")) {
+            return row != null && row.moveToFirst() ? row.getLong(0) : 0;
+        }
+    }
+
+    private static Uri awaitSavedImage(ContentResolver resolver, long newestBefore) {
         AtomicReference<Uri> saved = new AtomicReference<>();
         await("the capture to be saved", 30_000, () -> {
             try (Cursor row = resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     new String[] {MediaStore.Images.Media._ID},
-                    MediaStore.Images.Media.RELATIVE_PATH + " LIKE ? AND " + MediaStore.Images.Media.DATE_ADDED + " >= ?",
-                    new String[] {"Pictures/Longshot%", Long.toString(since)},
-                    MediaStore.Images.Media.DATE_ADDED + " DESC")) {
+                    MediaStore.Images.Media.RELATIVE_PATH + " LIKE ? AND " + MediaStore.Images.Media._ID + " > ?",
+                    new String[] {"Pictures/Longshot%", Long.toString(newestBefore)},
+                    MediaStore.Images.Media._ID + " DESC")) {
                 if (row == null || !row.moveToFirst()) return false;
                 saved.set(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, row.getLong(0)));
                 return true;

@@ -68,8 +68,9 @@ public final class CaptureService extends AccessibilityService {
             lastScroll = SystemClock.uptimeMillis();
             return;
         }
-        // Shortly after a frame, a report with no delta or a backward one can say late where that frame was.
-        if (SystemClock.uptimeMillis() - framed < LATE_OFFSET_MS &&
+        // Shortly after a frame, and before the next swipe moves the page, a report with no delta or a
+        // backward one can say late where that frame was.
+        if ((stage == Stage.READY || motion.measuring()) && SystemClock.uptimeMillis() - framed < LATE_OFFSET_MS &&
                 motion.rebase(e.getScrollDeltaX(), e.getScrollDeltaY(), e.getScrollY(), e.getMaxScrollY())) return;
         motion.record(e.getScrollDeltaX(), e.getScrollDeltaY(), e.getScrollY(), e.getMaxScrollY());
         lastScroll = SystemClock.uptimeMillis();
@@ -412,10 +413,12 @@ public final class CaptureService extends AccessibilityService {
                         ui.post(() -> { if (token == generation) finishStep("Frame capture failed. " + e.getMessage()); });
                         return;
                     }
-                    boolean offerMore = canScroll && session.hasScrollArea();
+                    boolean scrollArea = canScroll && session.hasScrollArea();
                     ui.post(() -> {
                         if (token != generation) return;
                         motion.confirm(result == Frames.Result.ADDED ? distance : null);
+                        // A late report can place the frame at the end of the range.
+                        boolean offerMore = scrollArea && !Integer.valueOf(0).equals(motion.remaining());
                         Log.d(TAG, "Frame " + count + ": " + result + ", distance " + distance + ", estimate " + estimate +
                                 ", children " + shift + ", origin shift " + originShift + ", " + motionState);
                         if (result != Frames.Result.ADDED) { finishStep(result.message); return; }

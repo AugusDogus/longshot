@@ -88,7 +88,8 @@ class CaptureApp : TearHostApp {
             if (lag > 0) late = -1 to offset
         }
         val when_ = s.text("late")
-        if (when_ == "before") deliverLate()
+        // Before the frame, the service is still reading the swipe: every report is motion.
+        if (when_ == "before") deliverLate(asMotion = true)
         val resolved = frame(s.text("children"), when_)
         if (when_ == "after") deliverLate()
         return jsonObj("distance" to (resolved?.let { jsonInt(it) } ?: JsonNull))
@@ -132,11 +133,12 @@ class CaptureApp : TearHostApp {
         return estimate.fallback()
     }
 
-    private fun deliverLate() {
+    /** Handled as onAccessibilityEvent does: a late report only while measuring or ready, within the window. */
+    private fun deliverLate(asMotion: Boolean = false) {
         val (dy, y) = late ?: return
         late = null
-        // Handled as onAccessibilityEvent does within the late window.
-        if (!motion.rebase(if (dy == -1) -1 else 0, dy, y, PAGE)) motion.record(if (dy == -1) -1 else 0, dy, y, PAGE)
+        val dx = if (dy == -1) -1 else 0
+        if (asMotion || !motion.rebase(dx, dy, y, PAGE)) motion.record(dx, dy, y, PAGE)
     }
 
     override fun observe(): JsonValue = jsonObj("offset" to jsonInt(offset), "frames" to jsonInt(frames))
