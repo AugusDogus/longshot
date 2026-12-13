@@ -10,6 +10,8 @@ final class ScrollMotion {
     private int firstDelta;
     private boolean atReportedBottom;
     private int reportedY = -1, reportedMax;
+    /** Compose lazy lists estimate their range a fixed distance past the offset, so it never marks an end. */
+    private boolean rangeFollowsOffset;
     /** A frame was taken and its distance is still being measured. */
     private boolean measuring;
     /** A late report that arrived while {@link #measuring}. */
@@ -92,13 +94,16 @@ final class ScrollMotion {
     }
 
     private void report(int y, int maxY) {
+        if (reportedY >= 0 && y > reportedY && maxY > reportedMax &&
+                Math.abs(((long) maxY - y) - ((long) reportedMax - reportedY)) <= slack) rangeFollowsOffset = true;
         reportedY = y;
         reportedMax = maxY;
     }
 
     /** Pixels left to scroll by the latest report, or null when the view omits its range. */
     Integer remaining() {
-        return reportedMax > 0 && reportedY >= 0 ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null;
+        return !rangeFollowsOffset && reportedMax > 0 && reportedY >= 0
+                ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null;
     }
 
     Estimate verifyWebDistance(Viewport.Evidence geometry, int maxTravel) {

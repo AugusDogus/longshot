@@ -342,6 +342,15 @@ public class ScrollMotionTest {
         assertFalse(s.rebase(-1, 3, 1139, 2476));
     }
 
+    @Test public void aRangeThatGrowsWithTheOffsetLeavesTheSwipeFullLength() {
+        // The Play Store's Compose list reports its range 100 px past wherever it is.
+        ScrollMotion s = new ScrollMotion(3);
+        s.record(0, 46, 43, 143);
+        assertEquals(Integer.valueOf(100), s.remaining());
+        s.record(0, 50, 93, 193);
+        assertNull(s.remaining());
+    }
+
     @Test public void horizontalReportsNeverRebase() {
         ScrollMotion s = new ScrollMotion(1);
         frame(s, null);
