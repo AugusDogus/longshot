@@ -1,9 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
-    <application>
-        <activity android:name=".CaptureShortcutActivity" android:exported="true"
-            tools:replace="android:exported"/>
-        <activity android:name=".DebugFixtureActivity" android:exported="true"
-            android:supportsPictureInPicture="true" android:taskAffinity="dev.longshot.pixel.fixture"/>
-    </application>
-</manifest>

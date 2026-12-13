@@ -14,11 +14,10 @@ import java.util.Arrays;
 import java.util.List;
 import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.*;
 
-record Target(int id, Rect window, AccessibilityNodeInfo node, List<AccessibilityNodeInfo> ancestors,
-              boolean pixelsOnly) {
+record Target(int id, Rect window, AccessibilityNodeInfo node, List<AccessibilityNodeInfo> ancestors) {
     private static final int NODE_LIMIT = 600;
 
-    Target(int id, Rect window, AccessibilityNodeInfo node) { this(id, window, node, List.of(), false); }
+    Target(int id, Rect window, AccessibilityNodeInfo node) { this(id, window, node, List.of()); }
 
     enum VerticalScroll { NONE, END, MORE }
 
@@ -43,7 +42,6 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
     }
 
     record Area(AccessibilityNodeInfo node, Rect bounds, Area parent, Visit visit) {
-        Area(AccessibilityNodeInfo node, Rect bounds, Area parent) { this(node, bounds, parent, null); }
         long size() { return (long) bounds.width() * bounds.height(); }
 
         boolean isInside(Area ancestor) {
@@ -72,8 +70,9 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
             boolean nearBottom = r.bottom >= behind.bottom - behind.height() / 10;
             if (area.parent() == selected) {
                 // A collapsing header can own the outer scroller while its main list receives the swipe.
-                boolean mainList = fullWidth && nearBottom && area.size() > pane.size() / 2 &&
-                        r.contains(pane.bounds().centerX(), pane.bounds().centerY());
+                // Small widgets stay out, and so does an inset box in a page that can still scroll.
+                boolean mainList = (fullWidth || verticalScroll(selected.node()) != VerticalScroll.MORE) &&
+                        area.size() > pane.size() / 2 && r.contains(pane.bounds().centerX(), pane.bounds().centerY());
                 // Web pages can expose a bottom sheet as a descendant of the page scroller.
                 boolean bottomSheet = coversSwipe && r.top > behind.top && r.bottom == behind.bottom &&
                         r.left == behind.left && r.right == behind.right;
@@ -94,22 +93,14 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         ArrayDeque<Visit> queue = new ArrayDeque<>();
         AccessibilityNodeInfo root = w.getRoot();
         if (root != null) queue.add(new Visit(root, null, null, new long[0]));
-        boolean onlyWindowContainers = true;
-        int visibleContainers = 0;
-        int seen = 0;
-        for (; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
+        for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
             Visit visit = queue.remove();
             AccessibilityNodeInfo n = visit.node();
             Area parent = visit.parent();
             if (n.isVisibleToUser()) {
                 Rect r = new Rect();
                 n.getBoundsInScreen(r);
-                VerticalScroll scroll = verticalScroll(n);
-                if (onlyWindowContainers) {
-                    onlyWindowContainers = scroll == VerticalScroll.NONE && isWindowContainer(n, r, window);
-                    if (onlyWindowContainers) visibleContainers++;
-                }
-                if (scroll != VerticalScroll.NONE && r.intersect(window) && r.height() >= window.height() / 4) {
+                if (verticalScroll(n) != VerticalScroll.NONE && r.intersect(window) && r.height() >= window.height() / 4) {
                     parent = new Area(n, r, parent, visit);
                     areas.add(parent);
                 }
@@ -126,64 +117,14 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
         }
         areas.sort((a, b) -> Arrays.compare(a.visit().drawingPath(), b.visit().drawingPath()));
         Area selected = contentArea(areas);
-        if (selected == null) {
-            // Some apps expose only the window wrappers. An ordinary static page still
-            // exposes its content and should offer a single screenshot.
-            boolean pixelsOnly = onlyWindowContainers && visibleContainers >= 2 && seen < NODE_LIMIT &&
-                    FrameOverlap.maxGestureTravel(pixelViewport(window).height()) >= 32;
-            return new Target(w.getId(), window, null, List.of(), pixelsOnly);
-        }
+        if (selected == null) return new Target(w.getId(), window, null);
         List<AccessibilityNodeInfo> parents = new ArrayList<>();
         for (Visit p = selected.visit().treeParent(); p != null; p = p.treeParent()) parents.add(p.node());
-        return new Target(w.getId(), window, selected.node(), List.copyOf(parents), false);
-    }
-
-    private static boolean isWindowContainer(AccessibilityNodeInfo node, Rect bounds, Rect window) {
-        return bounds.contains(window) && !node.isClickable() && !node.isScrollable() &&
-                TextUtils.isEmpty(node.getText()) && TextUtils.isEmpty(node.getContentDescription()) &&
-                (TextUtils.equals("android.view.ViewGroup", node.getClassName()) ||
-                        TextUtils.equals("android.widget.FrameLayout", node.getClassName()));
-    }
-
-    static Rect pixelViewport(Rect window) {
-        Rect area = new Rect(window);
-        area.inset(area.width() / 50, area.height() / 10);
-        return area;
+        return new Target(w.getId(), window, selected.node(), List.copyOf(parents));
     }
 
     boolean webView() {
         return node != null && TextUtils.equals("android.webkit.WebView", node.getClassName());
-    }
-
-    AccessibilityNodeInfo webContentBelow(Rect viewport, int rounding, int maxTravel) {
-        if (!webView()) return null;
-        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-        queue.add(node);
-        Rect bounds = new Rect();
-        AccessibilityNodeInfo furthest = null;
-        int furthestBottom = viewport.bottom + rounding;
-        for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
-            AccessibilityNodeInfo child = queue.remove();
-            if (child != node) {
-                if (child.isScrollable() || verticalScroll(child) != VerticalScroll.NONE ||
-                        TextUtils.equals("android.webkit.WebView", child.getClassName())) continue;
-                child.getBoundsInScreen(bounds);
-                if (bounds.bottom < viewport.bottom || bounds.left >= viewport.right || bounds.right <= viewport.left)
-                    continue;
-                // Chromium keeps the original lower edge in the extras when clipping to its viewport.
-                int bottom = child.getExtras().getInt("AccessibilityNodeInfo.unclippedBottom", bounds.bottom);
-                if (bottom > furthestBottom && (long) bottom - viewport.bottom <= maxTravel &&
-                        child.getActionList().contains(ACTION_SHOW_ON_SCREEN)) {
-                    furthest = child;
-                    furthestBottom = bottom;
-                }
-            }
-            for (int i = 0; i < child.getChildCount() && seen + queue.size() < NODE_LIMIT; i++) {
-                AccessibilityNodeInfo descendant = child.getChild(i);
-                if (descendant != null) queue.add(descendant);
-            }
-        }
-        return furthest;
     }
 
     static Rect swipeViewport(Rect area, List<Rect> keyboards) {
@@ -214,7 +155,7 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
     /** Keeps the swipe length while avoiding other scroll areas and floating windows. */
     PointF swipeStart(Rect bounds, float length, int padding, List<Rect> floatingWindows) {
         PointF preferred = new PointF(bounds.exactCenterX(), swipeY(bounds));
-        if (!pixelsOnly && (node == null || !node.refresh())) return null;
+        if (node == null || !node.refresh()) return null;
         int xPadding = Math.min(padding, bounds.width() / 4);
         int yPadding = Math.min(padding, bounds.height() / 8);
         int travel = (int) Math.ceil(length) + 1; // Include the release at the end of the swipe.
@@ -229,7 +170,7 @@ record Target(int id, Rect window, AccessibilityNodeInfo node, List<Accessibilit
             starts.op(blocked, Region.Op.DIFFERENCE);
         }
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-        if (node != null) queue.add(node);
+        queue.add(node);
         for (int seen = 0; !queue.isEmpty() && seen < NODE_LIMIT; seen++) {
             AccessibilityNodeInfo n = queue.remove();
             if (n != node && !n.isVisibleToUser()) continue;

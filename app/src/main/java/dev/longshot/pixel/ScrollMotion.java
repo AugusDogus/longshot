@@ -8,8 +8,15 @@ final class ScrollMotion {
     private boolean otherScroller, parentScrolled, parentHasOffset, hostDeltaComplete = true;
     private Integer startOffset, firstOffset, endOffset, captured, checkpointStart;
     private int firstDelta;
-    private boolean atReportedBottom, estimatedOffsets;
+    private boolean atReportedBottom;
     private int reportedY = -1, reportedMax;
+    /** A frame was taken and its distance is still being measured. */
+    private boolean measuring;
+    /** An offset report with no delta that arrived while {@link #measuring}. */
+    private Integer pendingY;
+    private int pendingMax;
+    /** The start offset came from a late report that no measured frame could confirm. */
+    private boolean guessedStart;
     /**
      * Chrome reports a WebView's offset in whole CSS pixels, so at a fractional density it can be
      * up to one CSS pixel from the on-screen shift of its children.
@@ -17,16 +24,18 @@ final class ScrollMotion {
     private final int slack;
     int revision;
 
-    record Estimate(int low, int high, boolean checkPixels, boolean exactOverlap) {
-        static Estimate exact(int pixels) { return new Estimate(pixels, pixels, false, false); }
-        static Estimate between(int first, int second) {
-            return new Estimate(Math.min(first, second), Math.max(first, second), true, false);
+    /**
+     * Candidate distances for the next frame. With {@code checkPixels}, the frames' pixels pick one
+     * distance in {@code [low, high]}; otherwise {@code low == high} is exact. When the pixels can't
+     * decide, a range with a {@code fallback} uses it, as the children's on-screen shift.
+     */
+    record Estimate(int low, int high, boolean checkPixels, Integer fallback) {
+        static Estimate exact(int pixels) { return new Estimate(pixels, pixels, false, null); }
+        static Estimate between(int first, int second) { return between(first, second, null); }
+        static Estimate between(int first, int second, Integer fallback) {
+            return new Estimate(Math.min(first, second), Math.max(first, second), true, fallback);
         }
-        static Estimate estimated(int low, int high) { return new Estimate(low, high, true, true); }
-        static Estimate gesture(int maxTravel) { return estimated(0, maxTravel); }
     }
-
-    ScrollMotion() { this(1); }
 
     ScrollMotion(float density) { slack = Math.max(1, (int) Math.ceil(density)); }
 
@@ -50,10 +59,6 @@ final class ScrollMotion {
         report(y, maxY);
     }
 
-    void recordOtherScroller(boolean parent, boolean hasOffset) {
-        recordOtherScroller(parent, hasOffset, -1);
-    }
-
     void recordOtherScroller(boolean parent, boolean hasOffset, int dy) {
         revision++;
         if (parent) {
@@ -73,27 +78,19 @@ final class ScrollMotion {
     }
 
     private void report(int y, int maxY) {
-        // Compose lazy lists report a moving maximum 100 units above the current estimate.
-        if (received && !complete && y > reportedY && reportedY >= 0 &&
-                (long) maxY - y == 100 && (long) reportedMax - reportedY == 100) estimatedOffsets = true;
         reportedY = y;
         reportedMax = maxY;
     }
 
     /** Pixels left to scroll by the latest report, or null when the view omits its range. */
     Integer remaining() {
-        return !estimatedOffsets && reportedMax > 0 && reportedY >= 0
-                ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null;
-    }
-
-    Estimate distance(Viewport.Evidence geometry, boolean movedOrigin) {
-        return distance(geometry, movedOrigin ? Integer.MAX_VALUE : 0, 0);
+        return reportedMax > 0 && reportedY >= 0 ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null;
     }
 
     Estimate verifyWebDistance(Viewport.Evidence geometry, int maxTravel) {
         if (!(geometry instanceof Viewport.Distance children) || startOffset == null || complete ||
                 backwardsOffset || reverseDelta) return null;
-        Estimate reported = distance(Viewport.Missing.INSTANCE, 0, maxTravel);
+        Estimate reported = estimate(Viewport.Missing.INSTANCE, 0, maxTravel);
         if (reported == null || reported.low() <= slack || reported.high() > maxTravel ||
                 Math.abs((long) children.pixels() - reported.low()) > slack) return null;
         int low = Math.min(Math.min(children.pixels(), children.otherShift()), reported.low());
@@ -102,22 +99,15 @@ final class ScrollMotion {
     }
 
     Estimate distance(Viewport.Evidence geometry, int originShift, int maxTravel) {
+        Estimate estimate = estimate(geometry, originShift, maxTravel);
+        // Without children to corroborate it, a guessed start needs the pixels to agree.
+        return guessedStart && !(geometry instanceof Viewport.Distance) && estimate != null && !estimate.checkPixels()
+                ? Estimate.between(estimate.low(), estimate.high()) : estimate;
+    }
+
+    private Estimate estimate(Viewport.Evidence geometry, int originShift, int maxTravel) {
         if (otherScroller || horizontal || geometry == Viewport.Conflict.INSTANCE) return null;
         Viewport.Distance children = geometry instanceof Viewport.Distance d ? d : null;
-        if (estimatedOffsets && !complete) {
-            if (reverseDelta || endOffset == null || maxTravel <= 0) return null;
-            // A collapsing header changes where list coordinates start. Only strong child
-            // evidence can locate the overlap once the scroll offset loses that origin.
-            boolean strongChildren = children != null && children.exactPositions() >= 4;
-            if (originShift != 0)
-                return strongChildren ? Estimate.between(children.pixels(), children.otherShift()) : null;
-            if (parentScrolled) return null;
-            if (children == null) return Estimate.estimated(1, maxTravel);
-            int low = Math.min(children.pixels(), children.otherShift());
-            int high = Math.min(maxTravel, Math.max(children.pixels(), children.otherShift()));
-            if (low > high) return null;
-            return strongChildren ? Estimate.between(low, high) : Estimate.estimated(low, high);
-        }
         // When the viewport itself moves, content offsets and shifts on screen use different origins.
         if (originShift != 0 && children != null) {
             boolean rounding = Math.abs((long) originShift) <= slack && !complete && hostReportedOffsetFreeMotion();
@@ -184,7 +174,9 @@ final class ScrollMotion {
                 low = Math.min(low, delta.intValue());
                 high = Math.max(high, delta.intValue());
             }
-            return low == high ? Estimate.exact(shift) : Estimate.between(low, high);
+            // Offsets and child positions round independently. If the pixels can't tell them
+            // apart, the children's shift is what lines up on screen.
+            return low == high ? Estimate.exact(shift) : Estimate.between(low, high, shift);
         }
 
         // A partial stream can undercount forward motion. A jumping absolute offset can
@@ -201,29 +193,37 @@ final class ScrollMotion {
     private Estimate childEstimate(Viewport.Distance children, boolean confirmRounding) {
         int shift = children.pixels();
         if (confirmRounding)
-            return Estimate.between(Math.max(1, shift - slack), shift + slack);
-        return children.otherShift() == shift ? Estimate.exact(shift) : Estimate.between(shift, children.otherShift());
+            return Estimate.between(Math.max(1, shift - slack), shift + slack, shift);
+        return children.otherShift() == shift ? Estimate.exact(shift) : Estimate.between(shift, children.otherShift(), shift);
     }
 
     /**
      * Chrome can report a WebView's final offset, without a delta, after the frame was captured.
-     * Before the next swipe, such a report locates that frame. It must match the frame's measured
-     * offset when one is known, so a scroll by hand still counts as motion.
+     * Before the next swipe, such a report locates that frame. When the frame's offset is known
+     * from its measured distance, the report must match it; otherwise, as with a scroll by hand,
+     * it counts as motion. Returns false when the caller should record the report as motion.
      */
-    boolean rebase(int y, int maxY) {
-        if (received || y < 0 || (captured != null && Math.abs(captured - y) > slack)) return false;
+    boolean rebase(int dx, int y, int maxY) {
+        if (received || y < 0 || (dx != 0 && dx != -1)) return false;
+        if (measuring) {
+            // The frame's distance isn't known yet. Decide once it is.
+            pendingY = y;
+            pendingMax = maxY;
+            return true;
+        }
+        if (captured != null && Math.abs(captured - y) > slack) return false;
+        guessedStart = captured == null;
         startOffset = y;
-        captured = y;
         report(y, maxY);
         return true;
     }
 
-    void checkpoint() { checkpoint(null); }
-
-    /** Starts the next frame's motion. {@code distance} is the measured shift of the frame just taken. */
-    void checkpoint(Integer distance) {
+    /** Starts the next frame's motion when a frame is taken. Its distance follows in {@link #confirm}. */
+    void checkpoint() {
         checkpointStart = startOffset;
-        confirmDistance(distance);
+        captured = null;
+        measuring = true;
+        guessedStart = false;
         if (received) startOffset = endOffset;
         sum = 0;
         received = false;
@@ -240,9 +240,16 @@ final class ScrollMotion {
         hostDeltaComplete = true;
     }
 
-    // The worker can finish the pixel check after events for the next frame have arrived.
-    void confirmDistance(Integer distance) {
-        captured = !estimatedOffsets && checkpointStart != null && distance != null
-                ? Integer.valueOf(checkpointStart + distance) : null;
+    /**
+     * Records the measured distance of the frame taken at the last {@link #checkpoint}, or null if
+     * it wasn't measured. A late offset report that arrived meanwhile then either locates that
+     * frame or counts as motion.
+     */
+    void confirm(Integer distance) {
+        measuring = false;
+        captured = checkpointStart != null && distance != null ? Integer.valueOf(checkpointStart + distance) : null;
+        Integer late = pendingY;
+        pendingY = null;
+        if (late != null && !rebase(-1, late, pendingMax)) record(-1, -1, late, pendingMax);
     }
 }

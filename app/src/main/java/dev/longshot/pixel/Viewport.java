@@ -18,15 +18,8 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
     enum Missing implements Evidence { INSTANCE }
     enum Conflict implements Evidence { INSTANCE }
 
-    static Viewport read(Target target) {
-        return read(target, List.of());
-    }
-
+    /** Reads the target's visible children. Keyboards covering the area's lower part are excluded. */
     static Viewport read(Target target, List<Rect> keyboards) {
-        if (target.pixelsOnly()) {
-            Rect bounds = Target.swipeViewport(Target.pixelViewport(target.window()), keyboards);
-            return bounds.isEmpty() ? null : new Viewport(bounds, Map.of());
-        }
         AccessibilityNodeInfo root = target.node();
         if (root == null || !root.refresh()) return null;
         Rect bounds = new Rect();

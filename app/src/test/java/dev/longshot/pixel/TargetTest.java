@@ -46,12 +46,12 @@ public class TargetTest {
     }
 
     @Test public void selectsTheMainNestedListUnderACollapsingHeader() {
-        var wrapper = new Target.Area(scrollable(ACTION_SCROLL_BACKWARD), new Rect(0, 150, 1344, 2920), null);
-        var list = new Target.Area(scrollable(ACTION_SCROLL_FORWARD), new Rect(0, 688, 1344, 2920), wrapper);
-        var widget = new Target.Area(scrollable(), new Rect(100, 900, 500, 1700), list);
+        var wrapper = new Target.Area(scrollable(ACTION_SCROLL_BACKWARD), new Rect(0, 150, 1344, 2920), null, null);
+        var list = new Target.Area(scrollable(ACTION_SCROLL_FORWARD), new Rect(0, 688, 1344, 2920), wrapper, null);
+        var widget = new Target.Area(scrollable(), new Rect(100, 900, 500, 1700), list, null);
         assertSame(list, Target.contentArea(List.of(wrapper, list, widget)));
         assertEquals(new Rect(100, 900, 500, 1700), widget.bounds());
-        var smallPane = new Target.Area(scrollable(), widget.bounds(), wrapper);
+        var smallPane = new Target.Area(scrollable(), widget.bounds(), wrapper, null);
         assertSame(wrapper, Target.contentArea(List.of(wrapper, smallPane)));
     }
 
@@ -63,26 +63,6 @@ public class TargetTest {
 
     private static Target select(AccessibilityNodeInfo root, Rect window) {
         return Target.select(FakeTree.window(12, window, root));
-    }
-
-    @Test public void usesVisiblePixelsWhenOnlyWindowContainersAreExposed() {
-        Rect window = new Rect(0, 0, 1080, 2400);
-        var root = FakeTree.node(window);
-        root.setClassName("android.widget.FrameLayout");
-        var container = FakeTree.child(root, FakeTree.node(window));
-        container.setClassName("android.view.ViewGroup");
-
-        var target = select(root, window);
-        assertTrue(target.pixelsOnly());
-        assertNull(target.node());
-        var viewport = Viewport.read(target);
-        assertEquals(new Rect(21, 240, 1059, 2160), viewport.bounds());
-        assertTrue(viewport.tops().isEmpty());
-        assertNotNull(target.swipeStart(viewport.bounds(), 720, 42, List.of()));
-
-        FakeTree.child(container, FakeTree.label("A static page", new Rect(100, 200, 900, 280)));
-        assertFalse(select(root, window).pixelsOnly());
-        assertNull(Viewport.read(select(root, window)));
     }
 
     @Test public void selectsTheListInsideASplitScreenWindowBelowTheScreenOrigin() {
@@ -151,12 +131,12 @@ public class TargetTest {
     }
 
     @Test public void followsNestedScrollAreasToTheInnermostList() {
-        var outer = new Target.Area(scrollable(ACTION_SCROLL_BACKWARD), new Rect(0, 100, 1344, 2920), null);
-        var middle = new Target.Area(scrollable(ACTION_SCROLL_FORWARD), new Rect(0, 400, 1344, 2920), outer);
-        var inner = new Target.Area(scrollable(ACTION_SCROLL_DOWN), new Rect(0, 800, 1344, 2920), middle);
+        var outer = new Target.Area(scrollable(ACTION_SCROLL_BACKWARD), new Rect(0, 100, 1344, 2920), null, null);
+        var middle = new Target.Area(scrollable(ACTION_SCROLL_FORWARD), new Rect(0, 400, 1344, 2920), outer, null);
+        var inner = new Target.Area(scrollable(ACTION_SCROLL_DOWN), new Rect(0, 800, 1344, 2920), middle, null);
         assertSame(inner, Target.contentArea(List.of(outer, middle, inner)));
         // A long list beside a shorter one is not the content of the shorter one.
-        var beside = new Target.Area(scrollable(ACTION_SCROLL_DOWN), new Rect(700, 1200, 1344, 2920), outer);
+        var beside = new Target.Area(scrollable(ACTION_SCROLL_DOWN), new Rect(700, 1200, 1344, 2920), outer, null);
         assertSame(outer, Target.contentArea(List.of(outer, beside)));
     }
 
@@ -284,25 +264,10 @@ public class TargetTest {
         assertEquals(area, Target.swipeViewport(area, List.of(new Rect(500, 1200, 900, 1600))));
     }
 
-    @Test public void findsClippedWebContentBelowAReportedEnd() {
-        Rect window = new Rect(0, 0, 1080, 2400);
-        Rect viewport = new Rect(0, 283, 1080, 2190);
-        var web = FakeTree.node(viewport, ACTION_SCROLL_UP);
-        web.setClassName("android.webkit.WebView");
-        var clipped = FakeTree.child(web, FakeTree.node(new Rect(28, 2190, 1050, 2190)));
-        clipped.setVisibleToUser(false);
-        clipped.addAction(ACTION_SHOW_ON_SCREEN);
-        clipped.getExtras().putInt("AccessibilityNodeInfo.unclippedBottom", 2516);
-        assertEquals(clipped, select(web, window).webContentBelow(viewport, 8, 760));
-        assertNull(select(web, window).webContentBelow(viewport, 8, 300));
-
-        clipped.getExtras().putInt("AccessibilityNodeInfo.unclippedBottom", 2194);
-        assertNull(select(web, window).webContentBelow(viewport, 8, 760));
-
-        var nested = FakeTree.child(web, FakeTree.node(new Rect(0, 1460, 1080, 2190), ACTION_SCROLL_UP));
-        var innerContent = FakeTree.child(nested, FakeTree.node(new Rect(28, 2190, 1050, 2190)));
-        innerContent.addAction(ACTION_SHOW_ON_SCREEN);
-        innerContent.getExtras().putInt("AccessibilityNodeInfo.unclippedBottom", 2400);
-        assertNull(select(web, window).webContentBelow(viewport, 8, 760));
+    @Test public void followsAnInsetListThatFillsMostOfItsContainer() {
+        // A list with side margins under a container that can only scroll back.
+        var outer = new Target.Area(scrollable(ACTION_SCROLL_BACKWARD), new Rect(0, 0, 1080, 2400), null, null);
+        var list = new Target.Area(scrollable(ACTION_SCROLL_FORWARD), new Rect(24, 100, 1056, 2400), outer, null);
+        assertSame(list, Target.contentArea(List.of(outer, list)));
     }
 }
