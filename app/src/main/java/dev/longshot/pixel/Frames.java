@@ -21,7 +21,8 @@ final class Frames implements AutoCloseable {
     private Integer verifiedSeam;
 
     /** Resolves the estimate against this frame's pixels and keeps them to check the next one. */
-    Integer measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate, Viewport.Evidence shift) {
+    Integer measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate,
+                    Viewport.Evidence shift, int reverseTravel) {
         FrameOverlap.Sample sample = null;
         if (area != null && !area.isEmpty() && window.contains(area) &&
                 window.height() == frame.getHeight() && window.width() == frame.getWidth()) {
@@ -34,6 +35,14 @@ final class Frames implements AutoCloseable {
             estimate = ScrollMotion.Estimate.between(estimate.low(), estimate.low());
         Integer distance = FrameOverlap.distance(estimate, previousSample, sample);
         verifiedSeam = null;
+        if (distance == null && reverseTravel > 0 && shift != Viewport.Conflict.INSTANCE) {
+            Integer movement = FrameOverlap.reverseDistance(previousSample, sample, reverseTravel);
+            if (movement != null && (!(shift instanceof Viewport.Distance children)
+                    || movement == children.pixels() || movement == children.otherShift())) {
+                verifiedSeam = FrameOverlap.stableSeam(previousSample, sample, movement);
+                if (verifiedSeam != null) distance = movement;
+            }
+        }
         if (distance == null && estimate != null && estimate.low() == estimate.high()
                 && shift instanceof Viewport.Distance children && children.exactPositions() >= 4
                 && children.pixels() == estimate.low() && children.otherShift() == estimate.low()) {

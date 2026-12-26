@@ -4,6 +4,18 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class FrameOverlapTest {
+    @Test public void sparseReverseListNeedsUniqueRowsWithinTheSwipe() {
+        var before = chat(0);
+        var after = chat(892);
+        assertEquals(Integer.valueOf(892), FrameOverlap.reverseDistance(before, after, 913));
+        assertNull(FrameOverlap.reverseDistance(before, after, 891));
+        assertNull(FrameOverlap.reverseDistance(before, before, 913));
+        assertNull(FrameOverlap.reverseDistance(frame(0, 300, 0, true), frame(69, 300, 0, true), 100));
+        var other = chat(500);
+        System.arraycopy(other.rgb(), 0, after.rgb(), 0, after.row(400));
+        assertNull(FrameOverlap.reverseDistance(before, after, 913));
+    }
+
     @Test public void closeDisagreementCanResolveToEitherSourceWithPinnedRows() {
         var estimate = ScrollMotion.Estimate.between(69, 71);
         var first = frame(0, 300, 0, false);

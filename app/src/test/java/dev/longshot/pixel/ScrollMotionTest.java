@@ -355,9 +355,17 @@ public class ScrollMotionTest {
         ScrollMotion s = new ScrollMotion(3);
         s.record(-1, -1, 7549, 7649);
         s.record(-1, -1, 5506, 5606);
+        assertTrue(s.reverseListMotion());
+        assertEquals(ScrollMotion.Estimate.between(892, 892),
+                s.distance(new Viewport.Distance(892, 2, 892), 0, 913));
         assertNull(s.remaining());
         s.record(-1, -1, 0, 100);
         assertNull(s.remaining());
+        s.checkpoint();
+        assertFalse(s.reverseListMotion());
+        s.record(0, -100, 500, 600);
+        s.record(0, -100, 400, 500);
+        assertFalse(s.reverseListMotion());
     }
 
     @Test public void horizontalReportsNeverRebase() {

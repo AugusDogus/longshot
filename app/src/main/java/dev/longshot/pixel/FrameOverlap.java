@@ -1,6 +1,8 @@
 package dev.longshot.pixel;
 
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Picks a distance within the narrow range the scroll measurements allow by comparing frame pixels. */
 final class FrameOverlap {
@@ -107,6 +109,40 @@ final class FrameOverlap {
         }
         return winner >= estimate.low() && winner <= estimate.high() && best <= MAX_ERROR
                 && second - best >= MIN_MARGIN && best <= second * MAX_ERROR_RATIO ? winner : null;
+    }
+
+    // A tall message can leave fewer than two complete child nodes in the overlap.
+    // Use only rows unique in both frames. The caller verifies the actual pixels at the seam.
+    static Integer reverseDistance(Sample before, Sample after, int maxTravel) {
+        if (before == null || after == null || before.left != after.left || before.right != after.right
+                || before.top != after.top || before.bottom != after.bottom) return null;
+        Map<Integer, Integer> previous = uniqueRows(before);
+        Map<Integer, Integer> current = uniqueRows(after);
+        int[] votes = new int[Math.min(maxTravel, before.bottom - before.top) + 1];
+        Integer distance = null;
+        for (var row : current.entrySet()) {
+            Integer oldY = previous.get(row.getKey());
+            if (oldY == null || oldY < 0 || row.getValue() < 0) continue;
+            int shift = oldY - row.getValue();
+            if (shift > 0 && shift < votes.length && ++votes[shift] == MIN_ROWS) {
+                if (distance != null) return null;
+                distance = shift;
+            }
+        }
+        return distance;
+    }
+
+    private static Map<Integer, Integer> uniqueRows(Sample sample) {
+        Map<Integer, Integer> rows = new HashMap<>();
+        int inset = sample.columns / 50;
+        for (int y = sample.top; y < sample.bottom; y++) {
+            int start = sample.row(y);
+            int hash = 1;
+            for (int x = inset; x < sample.columns - inset; x++)
+                hash = 31 * hash + sample.rgb[start + x];
+            rows.merge(hash, y, (first, duplicate) -> -1);
+        }
+        return rows;
     }
 
     /** Moving media can cover the midpoint. Find a stable join for a single proposed distance. */

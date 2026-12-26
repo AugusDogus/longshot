@@ -72,7 +72,7 @@ public class FramesTest {
                 try {
                     int shift = offset - previous;
                     var estimate = shift == 0 ? null : ScrollMotion.Estimate.between(shift - 1, shift);
-                    Integer measured = frames.measure(view, window, viewport, estimate, Viewport.Missing.INSTANCE);
+                    Integer measured = frames.measure(view, window, viewport, estimate, Viewport.Missing.INSTANCE, 0);
                     assertEquals("Scroll offset " + offset, shift == 0 ? null : Integer.valueOf(shift), measured);
                     assertEquals(Frames.Result.ADDED, frames.add(view, window, viewport, measured, temp.getRoot()));
                 }
@@ -114,12 +114,29 @@ public class FramesTest {
         Rect window = new Rect(0, 0, WIDTH, HEIGHT);
         Rect area = new Rect(0, TOP, WIDTH, HEIGHT - FOOT);
         try (Frames frames = new Frames()) {
-            frames.measure(before, window, area, null, Viewport.Missing.INSTANCE);
+            frames.measure(before, window, area, null, Viewport.Missing.INSTANCE, 0);
             assertEquals(Frames.Result.ADDED, frames.add(before, window, area, null, temp.getRoot()));
             Integer distance = frames.measure(after, window, area, ScrollMotion.Estimate.between(shift, shift),
-                    new Viewport.Distance(shift, 6, shift));
+                    new Viewport.Distance(shift, 6, shift), 0);
             assertEquals(Integer.valueOf(shift), distance);
             assertEquals(Frames.Result.ADDED, frames.add(after, window, area, distance, temp.getRoot()));
+            assertRows(expected, 0, WIDTH, WIDTH, export(frames));
+        }
+    }
+
+    @Test public void reverseListWithNoCompleteChildrenNeedsVerifiedPixels() throws Exception {
+        int shift = 220;
+        Bitmap expected = page(WIDTH, HEIGHT + shift, TOP, FOOT, 77);
+        Bitmap before = viewport(expected, 0);
+        Bitmap after = viewport(expected, shift);
+        Rect window = new Rect(0, 0, WIDTH, HEIGHT);
+        Rect area = new Rect(0, TOP, WIDTH, HEIGHT - FOOT);
+        try (Frames frames = new Frames()) {
+            frames.measure(before, window, area, null, Viewport.Missing.INSTANCE, 0);
+            assertEquals(Frames.Result.ADDED, frames.add(before, window, area, null, temp.getRoot()));
+            Integer measured = frames.measure(after, window, area, null, Viewport.Missing.INSTANCE, 240);
+            assertEquals(Integer.valueOf(shift), measured);
+            assertEquals(Frames.Result.ADDED, frames.add(after, window, area, measured, temp.getRoot()));
             assertRows(expected, 0, WIDTH, WIDTH, export(frames));
         }
     }

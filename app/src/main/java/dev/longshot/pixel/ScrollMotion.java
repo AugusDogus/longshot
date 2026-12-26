@@ -111,6 +111,13 @@ final class ScrollMotion {
                 ? Integer.valueOf(Math.max(0, reportedMax - reportedY)) : null;
     }
 
+    /** In a reverse lazy list the offset counts down in virtual units, not screen pixels. */
+    boolean reverseListMotion() {
+        return rangeFollowsOffset && backwardsOffset && rangeChanged && !complete && !reverseDelta
+                && !otherScroller && !parentScrolled && !horizontal && endOffset != null
+                && firstOffset != null && endOffset < firstOffset;
+    }
+
     Estimate verifyWebDistance(Viewport.Evidence geometry, int maxTravel) {
         if (!(geometry instanceof Viewport.Distance children) || startOffset == null || endOffset == null || complete ||
                 backwardsOffset || reverseDelta || estimate(Viewport.Missing.INSTANCE, 0, maxTravel) == null) return null;
@@ -182,6 +189,8 @@ final class ScrollMotion {
                     : Estimate.between(Math.max(1, m - slack), m + LATE_REPORT);
         }
         int shift = children.pixels();
+        if (reverseListMotion() && shift > 0 && shift <= maxTravel && children.otherShift() == shift)
+            return Estimate.between(shift, shift);
         if (startOffset == null && firstOffset != null && endOffset != null && firstDelta > 0 &&
                 firstDelta <= firstOffset && reportedMax > 0 && !rangeChanged &&
                 children.exactPositions() >= 3 && measured != null &&

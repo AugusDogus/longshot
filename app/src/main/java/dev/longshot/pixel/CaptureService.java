@@ -43,6 +43,7 @@ public final class CaptureService extends AccessibilityService {
     private long lastScroll, framed, overscrollDeadline;
     private File directory;
     private int generation, count, maxSwipeTravel;
+    private boolean reverseList;
     private boolean continuous, swipeCanReachEnd, swipeRepeated;
 
     @Override protected void onServiceConnected() {
@@ -264,8 +265,9 @@ public final class CaptureService extends AccessibilityService {
         // Touch exploration delays passing the drag through until it detects the two fingers moving.
         int gestureSlop = touchExploration ? 4 * slop : slop;
         float start = Target.swipeY(r);
-        float end = remaining == null ? r.top + r.height() * 0.33f :
-                Math.max(r.top + r.height() * 0.33f, start - remaining - gestureSlop);
+        // Leave more shared content around tall attachments in reverse lists.
+        float end = r.top + r.height() * (reverseList ? 0.46f : 0.33f);
+        if (remaining != null) end = Math.max(end, start - remaining - gestureSlop);
         // Whole pixels: Android rounds gesture points, and a fractional endpoint can round the
         // one-pixel creep below away until the end of the hold.
         int length = Math.round(start - end);
@@ -422,6 +424,8 @@ public final class CaptureService extends AccessibilityService {
                     finishStep("The app window changed during capture.");
                     return;
                 }
+                reverseList = originShift == 0 && motion.reverseListMotion();
+                int reverseTravel = reverseList ? maxSwipeTravel : 0;
                 String motionState = motion.toString();
                 motion.checkpoint();
                 framed = SystemClock.uptimeMillis();
@@ -443,7 +447,7 @@ public final class CaptureService extends AccessibilityService {
                             aligned = Frames.alignWindow(image, area.window());
                             Rect bounds = current == null ? null : current.bounds();
                             measureFrom = SystemClock.uptimeMillis();
-                            distance = session.measure(aligned, area.window(), bounds, estimate, shift);
+                            distance = session.measure(aligned, area.window(), bounds, estimate, shift, reverseTravel);
                             writeFrom = SystemClock.uptimeMillis();
                             result = session.add(aligned, area.window(), bounds, distance, directory);
                         } finally {
