@@ -351,6 +351,15 @@ public class ScrollMotionTest {
         assertNull(s.remaining());
     }
 
+    @Test public void reverseListRangeShrinksWithTheOffset() {
+        ScrollMotion s = new ScrollMotion(3);
+        s.record(-1, -1, 7549, 7649);
+        s.record(-1, -1, 5506, 5606);
+        assertNull(s.remaining());
+        s.record(-1, -1, 0, 100);
+        assertNull(s.remaining());
+    }
+
     @Test public void horizontalReportsNeverRebase() {
         ScrollMotion s = new ScrollMotion(1);
         frame(s, null);

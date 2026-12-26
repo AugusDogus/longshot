@@ -72,7 +72,7 @@ public class FramesTest {
                 try {
                     int shift = offset - previous;
                     var estimate = shift == 0 ? null : ScrollMotion.Estimate.between(shift - 1, shift);
-                    Integer measured = frames.measure(view, window, viewport, estimate);
+                    Integer measured = frames.measure(view, window, viewport, estimate, Viewport.Missing.INSTANCE);
                     assertEquals("Scroll offset " + offset, shift == 0 ? null : Integer.valueOf(shift), measured);
                     assertEquals(Frames.Result.ADDED, frames.add(view, window, viewport, measured, temp.getRoot()));
                 }
@@ -101,6 +101,27 @@ public class FramesTest {
             }
         }
         assertEquals(0, temp.getRoot().listFiles().length);
+    }
+
+    @Test public void finalJoinKeepsMovingMediaEntirelyInTheNewFrame() throws Exception {
+        int shift = 56;
+        Bitmap expected = page(WIDTH, HEIGHT + shift, TOP, FOOT, 123);
+        Bitmap before = viewport(expected, 0).copy(Bitmap.Config.ARGB_8888, true);
+        Bitmap after = viewport(expected, shift);
+        Paint media = new Paint();
+        media.setColor(Color.BLUE);
+        new Canvas(before).drawRect(0, 400, WIDTH, HEIGHT - FOOT, media);
+        Rect window = new Rect(0, 0, WIDTH, HEIGHT);
+        Rect area = new Rect(0, TOP, WIDTH, HEIGHT - FOOT);
+        try (Frames frames = new Frames()) {
+            frames.measure(before, window, area, null, Viewport.Missing.INSTANCE);
+            assertEquals(Frames.Result.ADDED, frames.add(before, window, area, null, temp.getRoot()));
+            Integer distance = frames.measure(after, window, area, ScrollMotion.Estimate.between(shift, shift),
+                    new Viewport.Distance(shift, 6, shift));
+            assertEquals(Integer.valueOf(shift), distance);
+            assertEquals(Frames.Result.ADDED, frames.add(after, window, area, distance, temp.getRoot()));
+            assertRows(expected, 0, WIDTH, WIDTH, export(frames));
+        }
     }
 
     private static Bitmap viewport(Bitmap expected, int offset) {

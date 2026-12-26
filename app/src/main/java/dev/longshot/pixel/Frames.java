@@ -18,9 +18,10 @@ final class Frames implements AutoCloseable {
     CaptureFile output;
     private Rect previousArea, previousWindow;
     private FrameOverlap.Sample previousSample;
+    private Integer verifiedSeam;
 
     /** Resolves the estimate against this frame's pixels and keeps them to check the next one. */
-    Integer measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate) {
+    Integer measure(Bitmap frame, Rect window, Rect area, ScrollMotion.Estimate estimate, Viewport.Evidence shift) {
         FrameOverlap.Sample sample = null;
         if (area != null && !area.isEmpty() && window.contains(area) &&
                 window.height() == frame.getHeight() && window.width() == frame.getWidth()) {
@@ -32,6 +33,13 @@ final class Frames implements AutoCloseable {
                 area != null && area.bottom - previousArea.bottom != area.top - previousArea.top)
             estimate = ScrollMotion.Estimate.between(estimate.low(), estimate.low());
         Integer distance = FrameOverlap.distance(estimate, previousSample, sample);
+        verifiedSeam = null;
+        if (distance == null && estimate != null && estimate.low() == estimate.high()
+                && shift instanceof Viewport.Distance children && children.exactPositions() >= 4
+                && children.pixels() == estimate.low() && children.otherShift() == estimate.low()) {
+            verifiedSeam = FrameOverlap.stableSeam(previousSample, sample, estimate.low());
+            if (verifiedSeam != null) distance = estimate.low();
+        }
         previousSample = sample;
         return distance;
     }
@@ -55,7 +63,8 @@ final class Frames implements AutoCloseable {
             int top = Math.max(area.top, previousArea.top - distance);
             int bottom = Math.min(area.bottom, previousArea.bottom - distance);
             if (top >= bottom) return Result.GAP;
-            seam = top + (bottom - top) / 2 - window.top;
+            seam = (verifiedSeam != null ? verifiedSeam : top + (bottom - top) / 2) - window.top;
+            verifiedSeam = null;
             keep = output.height - height + seam + distance;
         }
         if (output == null) output = new CaptureFile(directory, frame.getWidth());

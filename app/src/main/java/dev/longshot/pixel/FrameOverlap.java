@@ -10,6 +10,7 @@ final class FrameOverlap {
      * pixel of rounding below it, up to 8 pixels at density 8.
      */
     private static final int MAX_WINDOW = 24;
+    private static final int SEAM_MARGIN = 80;
     private static final double MAX_ERROR = 3.0, MIN_MARGIN = 0.3, MAX_ERROR_RATIO = 0.6;
 
     interface Pixels {
@@ -19,6 +20,11 @@ final class FrameOverlap {
     /** Evenly spaced columns of one frame's scroll area, in screen rows from {@code top}. */
     record Sample(int left, int top, int right, int bottom, int columns, int[] rgb) {
         int row(int y) { return (y - top) * columns; }
+
+        boolean sameRow(int a, int b) {
+            int inset = columns / 10;
+            return Arrays.equals(rgb, a + inset, a + columns - inset, rgb, b + inset, b + columns - inset);
+        }
     }
 
     static Sample sample(Pixels image, int left, int top, int right, int bottom, int windowX, int windowY) {
@@ -101,6 +107,37 @@ final class FrameOverlap {
         }
         return winner >= estimate.low() && winner <= estimate.high() && best <= MAX_ERROR
                 && second - best >= MIN_MARGIN && best <= second * MAX_ERROR_RATIO ? winner : null;
+    }
+
+    /** Moving media can cover the midpoint. Find a stable join for a single proposed distance. */
+    static Integer stableSeam(Sample before, Sample after, int shift) {
+        if (before == null || after == null || shift <= 0 || before.left != after.left ||
+                before.right != after.right || shift >= before.bottom - before.top) return null;
+        int top = Math.max(after.top, before.top - shift);
+        int bottom = Math.min(after.bottom, before.bottom - shift);
+        int middle = top + (bottom - top) / 2;
+        int columns = after.columns;
+        int first = columns / 50, last = columns - first;
+        int start = top, detail = 0;
+        Integer best = null;
+        // Require a continuous band of matching rows, including moving detail that
+        // distinguishes this shift from both neighbors. Blank backgrounds don't count.
+        for (int y = top; y < bottom; y++) {
+            int a = before.row(y + shift), b = after.row(y);
+            if (!Arrays.equals(before.rgb, a + first, a + last, after.rgb, b + first, b + last)) {
+                start = y + 1;
+                detail = 0;
+                continue;
+            }
+            if (y > top && y + 1 < bottom && y >= before.top &&
+                    !before.sameRow(a, before.row(y)) &&
+                    !before.sameRow(a, a - columns) && !before.sameRow(a, a + columns)) detail++;
+            if (detail >= MIN_ROWS && y - start + 1 >= 2 * SEAM_MARGIN) {
+                int seam = Math.max(start + SEAM_MARGIN, Math.min(middle, y + 1 - SEAM_MARGIN));
+                if (best == null || Math.abs(seam - middle) < Math.abs(best - middle)) best = seam;
+            }
+        }
+        return best;
     }
 
     private static boolean pinned(boolean[] rows, int y) { return y >= 0 && y < rows.length && rows[y]; }

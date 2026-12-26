@@ -97,7 +97,9 @@ final class ScrollMotion {
     }
 
     private void report(int y, int maxY) {
-        if (reportedY >= 0 && y > reportedY && maxY > reportedMax &&
+        // Reverse-layout lists shrink the virtual range as newer messages come into view.
+        boolean shrinking = y >= 0 && y < reportedY && maxY > y && maxY < reportedMax;
+        if (reportedY >= 0 && (shrinking || (y > reportedY && maxY > reportedMax)) &&
                 Math.abs(((long) maxY - y) - ((long) reportedMax - reportedY)) <= slack) rangeFollowsOffset = true;
         reportedY = y;
         reportedMax = maxY;

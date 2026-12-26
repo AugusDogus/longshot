@@ -35,6 +35,27 @@ public class FrameOverlapTest {
                 FrameOverlap.distance(ScrollMotion.Estimate.between(69, 71, 70), still, frame(69, 300, 0, false)));
     }
 
+    @Test public void changingControlsOutsideAnExactSeamDoNotHideTheLastScroll() {
+        var before = chat(0);
+        var after = chat(624);
+        // The overlap ends at 1776. A moving attachment covers the midpoint at 888.
+        java.util.Arrays.fill(after.rgb(), after.row(800), after.row(1776), 0);
+        assertNull(FrameOverlap.distance(ScrollMotion.Estimate.between(624, 624), before, after));
+        assertEquals(Integer.valueOf(720), FrameOverlap.stableSeam(before, after, 624));
+        assertNull(FrameOverlap.stableSeam(before, after, 623));
+        assertNull(FrameOverlap.stableSeam(before, after, 625));
+        java.util.Arrays.fill(after.rgb(), after.row(150), after.row(800), 0);
+        assertNull(FrameOverlap.stableSeam(before, after, 624));
+        assertNull(FrameOverlap.stableSeam(chat(0), chat(0), 624));
+    }
+
+    private static FrameOverlap.Sample chat(int offset) {
+        return FrameOverlap.sample((pixels, x, y, width, height) -> {
+            for (int i = 0; i < width * height; i++)
+                pixels[i] = (offset + y + i / width) * 512287 + i % width;
+        }, 0, 0, 180, 2400, 0, 0);
+    }
+
     @Test public void exactEstimatesNeedNoPixels() {
         assertEquals(Integer.valueOf(42), FrameOverlap.distance(ScrollMotion.Estimate.exact(42), null, null));
         assertNull(FrameOverlap.distance(null, null, null));

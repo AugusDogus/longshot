@@ -443,7 +443,7 @@ public final class CaptureService extends AccessibilityService {
                             aligned = Frames.alignWindow(image, area.window());
                             Rect bounds = current == null ? null : current.bounds();
                             measureFrom = SystemClock.uptimeMillis();
-                            distance = session.measure(aligned, area.window(), bounds, estimate);
+                            distance = session.measure(aligned, area.window(), bounds, estimate, shift);
                             writeFrom = SystemClock.uptimeMillis();
                             result = session.add(aligned, area.window(), bounds, distance, directory);
                         } finally {
