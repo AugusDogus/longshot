@@ -356,7 +356,7 @@ public class ScrollMotionTest {
         s.record(-1, -1, 7549, 7649);
         s.record(-1, -1, 5506, 5606);
         assertTrue(s.reverseListMotion());
-        assertEquals(ScrollMotion.Estimate.between(892, 892),
+        assertEquals(ScrollMotion.Estimate.between(889, 895),
                 s.distance(new Viewport.Distance(892, 2, 892), 0, 913));
         assertNull(s.remaining());
         s.record(-1, -1, 0, 100);

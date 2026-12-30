@@ -38,16 +38,29 @@ final class Frames implements AutoCloseable {
         if (distance == null && reverseTravel > 0 && shift != Viewport.Conflict.INSTANCE) {
             Integer movement = FrameOverlap.reverseDistance(previousSample, sample, reverseTravel);
             if (movement != null && (!(shift instanceof Viewport.Distance children)
-                    || movement == children.pixels() || movement == children.otherShift())) {
+                    || movement == children.pixels() || movement == children.otherShift()
+                    || (estimate != null && movement >= estimate.low() && movement <= estimate.high()))) {
                 verifiedSeam = FrameOverlap.stableSeam(previousSample, sample, movement);
                 if (verifiedSeam != null) distance = movement;
             }
         }
-        if (distance == null && estimate != null && estimate.low() == estimate.high()
+        if (distance == null && estimate != null
                 && shift instanceof Viewport.Distance children && children.exactPositions() >= 4
-                && children.pixels() == estimate.low() && children.otherShift() == estimate.low()) {
-            verifiedSeam = FrameOverlap.stableSeam(previousSample, sample, estimate.low());
-            if (verifiedSeam != null) distance = estimate.low();
+                && children.otherShift() == children.pixels()
+                && children.pixels() >= estimate.low() && children.pixels() <= estimate.high()) {
+            // The range allows for a list that drifted after its children were read. Only one
+            // distance in it may have a stable join.
+            for (int candidate = estimate.low(); candidate <= estimate.high(); candidate++) {
+                Integer seam = FrameOverlap.stableSeam(previousSample, sample, candidate);
+                if (seam == null) continue;
+                if (distance != null) {
+                    distance = null;
+                    verifiedSeam = null;
+                    break;
+                }
+                distance = candidate;
+                verifiedSeam = seam;
+            }
         }
         previousSample = sample;
         return distance;

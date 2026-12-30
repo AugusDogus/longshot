@@ -189,8 +189,10 @@ final class ScrollMotion {
                     : Estimate.between(Math.max(1, m - slack), m + LATE_REPORT);
         }
         int shift = children.pixels();
+        // A Compose list can still move a few pixels between reading its children and the screenshot.
+        int drift = rangeFollowsOffset ? slack : 0;
         if (reverseListMotion() && shift > 0 && shift <= maxTravel && children.otherShift() == shift)
-            return Estimate.between(shift, shift);
+            return Estimate.between(Math.max(1, shift - drift), shift + drift);
         if (startOffset == null && firstOffset != null && endOffset != null && firstDelta > 0 &&
                 firstDelta <= firstOffset && reportedMax > 0 && !rangeChanged &&
                 children.exactPositions() >= 3 && measured != null &&
@@ -223,8 +225,6 @@ final class ScrollMotion {
         boolean incompleteDeltas = absolute == null && reportedMax <= 0 && !backwardsOffset && measured >= 0 && measured < shift;
         boolean discontinuousOffset = absolute != null && (backwardsOffset || rangeChanged)
                 && sum >= 0 && sum <= shift + (long) slack;
-        // A Compose list can still move a few pixels between reading its children and the screenshot.
-        int drift = rangeFollowsOffset ? slack : 0;
         return children.exactPositions() >= 4 && children.otherShift() == shift && !reverseDelta
                 && (incompleteDeltas || discontinuousOffset)
                 ? Estimate.between(Math.max(1, shift - drift), shift + drift) : null;

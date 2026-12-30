@@ -45,12 +45,12 @@ public class CaptureServiceTest {
 
         var smeared = before.childDistance(creeping);
         assertEquals(Viewport.Conflict.INSTANCE, smeared);
-        assertEquals(50, CaptureService.remeasureDelay(smeared, motion.distance(smeared, 0, 1140), false));
+        assertEquals(50, CaptureService.remeasureDelay(smeared, motion.distance(smeared, 0, 1140), false, false));
 
         var agreed = before.childDistance(settled);
         var estimate = motion.distance(agreed, 0, 1140);
         assertEquals(Integer.valueOf(1100), estimate.fallback());
-        assertEquals(0, CaptureService.remeasureDelay(agreed, estimate, false));
+        assertEquals(0, CaptureService.remeasureDelay(agreed, estimate, false, false));
     }
 
     @Test public void aSwipeIsLostOnlyWhenMostChildrenStayedExactlyInPlace() {
@@ -66,13 +66,13 @@ public class CaptureServiceTest {
 
     @Test public void waitsLongerForReportsThanForChildren() {
         var children = new Viewport.Distance(900, 4, 900);
-        assertEquals(200, CaptureService.remeasureDelay(Viewport.Missing.INSTANCE, null, false));
-        assertEquals(200, CaptureService.remeasureDelay(children, null, false));
-        assertEquals(200, CaptureService.remeasureDelay(Viewport.Conflict.INSTANCE, null, true));
+        assertEquals(200, CaptureService.remeasureDelay(Viewport.Missing.INSTANCE, null, false, false));
+        assertEquals(200, CaptureService.remeasureDelay(children, null, false, false));
+        assertEquals(200, CaptureService.remeasureDelay(Viewport.Conflict.INSTANCE, null, true, false));
         var pixelCheck = ScrollMotion.Estimate.between(900, 900);
-        assertEquals(200, CaptureService.remeasureDelay(children, pixelCheck, true));
-        assertEquals(0, CaptureService.remeasureDelay(children, pixelCheck, false));
-        assertEquals(0, CaptureService.remeasureDelay(children, ScrollMotion.Estimate.exact(900), true));
+        assertEquals(200, CaptureService.remeasureDelay(children, pixelCheck, true, false));
+        assertEquals(0, CaptureService.remeasureDelay(children, pixelCheck, false, false));
+        assertEquals(0, CaptureService.remeasureDelay(children, ScrollMotion.Estimate.exact(900), true, false));
     }
 
     @Test public void swipesSlowDownBeforeTheyStopAndCoverTheirWholeLength() {
@@ -85,6 +85,11 @@ public class CaptureServiceTest {
                 if (length >= 300) assertTrue(slower.pixels() * faster.millis() < faster.pixels() * slower.millis());
             }
         }
+    }
+
+    @Test public void leavesAReverseListsTallMessagesToThePixels() {
+        assertEquals(0, CaptureService.remeasureDelay(Viewport.Missing.INSTANCE, null, false, true));
+        assertEquals(50, CaptureService.remeasureDelay(Viewport.Conflict.INSTANCE, null, false, true));
     }
 
     private static Viewport.Anchor row(String label) {

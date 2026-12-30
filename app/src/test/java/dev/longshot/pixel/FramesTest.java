@@ -104,7 +104,14 @@ public class FramesTest {
     }
 
     @Test public void finalJoinKeepsMovingMediaEntirelyInTheNewFrame() throws Exception {
-        int shift = 56;
+        assertJoinsAroundMovingMedia(56, 56);
+    }
+
+    @Test public void joinsAroundMovingMediaWhenTheListDriftedAfterItsChildrenWereRead() throws Exception {
+        assertJoinsAroundMovingMedia(56, 54);
+    }
+
+    private void assertJoinsAroundMovingMedia(int shift, int children) throws Exception {
         Bitmap expected = page(WIDTH, HEIGHT + shift, TOP, FOOT, 123);
         Bitmap before = viewport(expected, 0).copy(Bitmap.Config.ARGB_8888, true);
         Bitmap after = viewport(expected, shift);
@@ -116,8 +123,9 @@ public class FramesTest {
         try (Frames frames = new Frames()) {
             frames.measure(before, window, area, null, Viewport.Missing.INSTANCE, 0);
             assertEquals(Frames.Result.ADDED, frames.add(before, window, area, null, temp.getRoot()));
-            Integer distance = frames.measure(after, window, area, ScrollMotion.Estimate.between(shift, shift),
-                    new Viewport.Distance(shift, 6, shift), 0);
+            Integer distance = frames.measure(after, window, area, shift == children ?
+                    ScrollMotion.Estimate.between(shift, shift) : ScrollMotion.Estimate.between(children - 3, children + 3),
+                    new Viewport.Distance(children, 6, children), 0);
             assertEquals(Integer.valueOf(shift), distance);
             assertEquals(Frames.Result.ADDED, frames.add(after, window, area, distance, temp.getRoot()));
             assertRows(expected, 0, WIDTH, WIDTH, export(frames));
@@ -125,6 +133,22 @@ public class FramesTest {
     }
 
     @Test public void reverseListWithNoCompleteChildrenNeedsVerifiedPixels() throws Exception {
+        assertJoinsAReverseList(Viewport.Missing.INSTANCE, null, 220);
+    }
+
+    @Test public void reverseListMayDriftAfterItsChildrenWereRead() throws Exception {
+        var motion = new ScrollMotion(3);
+        motion.record(-1, -1, 7549, 7649);
+        motion.record(-1, -1, 5506, 5606);
+        var children = new Viewport.Distance(218, 2, 218);
+        assertJoinsAReverseList(children, motion.distance(children, 0, 240), 220);
+        // Pixels that contradict the children are still refused.
+        var elsewhere = new Viewport.Distance(150, 2, 150);
+        assertJoinsAReverseList(elsewhere, motion.distance(elsewhere, 0, 240), null);
+    }
+
+    private void assertJoinsAReverseList(Viewport.Evidence children, ScrollMotion.Estimate estimate, Integer distance)
+            throws Exception {
         int shift = 220;
         Bitmap expected = page(WIDTH, HEIGHT + shift, TOP, FOOT, 77);
         Bitmap before = viewport(expected, 0);
@@ -134,8 +158,9 @@ public class FramesTest {
         try (Frames frames = new Frames()) {
             frames.measure(before, window, area, null, Viewport.Missing.INSTANCE, 0);
             assertEquals(Frames.Result.ADDED, frames.add(before, window, area, null, temp.getRoot()));
-            Integer measured = frames.measure(after, window, area, null, Viewport.Missing.INSTANCE, 240);
-            assertEquals(Integer.valueOf(shift), measured);
+            Integer measured = frames.measure(after, window, area, estimate, children, 240);
+            assertEquals(distance, measured);
+            if (distance == null) return;
             assertEquals(Frames.Result.ADDED, frames.add(after, window, area, measured, temp.getRoot()));
             assertRows(expected, 0, WIDTH, WIDTH, export(frames));
         }

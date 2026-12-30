@@ -383,7 +383,8 @@ public final class CaptureService extends AccessibilityService {
             step();
             return;
         }
-        long remeasure = previous == null || settle >= 6 ? 0 : unmoved && !webView ? 50 : remeasureDelay(shift, estimate, webView);
+        long remeasure = previous == null || settle >= 6 ? 0 : unmoved && !webView ? 50 :
+                remeasureDelay(shift, estimate, webView, originShift == 0 && motion.reverseListMotion());
         if (remeasure > 0) {
             Log.d(TAG, "Measuring again in " + remeasure + " ms: children " + shift.getClass().getSimpleName() +
                     ", estimate " + estimate + ", " + motion);
@@ -482,10 +483,13 @@ public final class CaptureService extends AccessibilityService {
         });
     }
     /** How long to wait before measuring the same swipe again, or 0 when the estimate can be used. */
-    static long remeasureDelay(Viewport.Evidence shift, ScrollMotion.Estimate estimate, boolean webView) {
+    static long remeasureDelay(Viewport.Evidence shift, ScrollMotion.Estimate estimate, boolean webView,
+                               boolean reverseList) {
         // A Compose list can creep a few pixels while its children are being read, so they disagree
         // until it stops. Reading them again takes long enough that a short wait will do.
         if (estimate == null && shift == Viewport.Conflict.INSTANCE && !webView) return 50;
+        // Tall messages can leave too few children to measure, however long it waits. The pixels decide.
+        if (estimate == null && shift == Viewport.Missing.INSTANCE && reverseList) return 0;
         // Other reports need time to catch up: a native list can rebound after its last move, and
         // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
         if (estimate == null) return 200;
