@@ -13,6 +13,7 @@ import android.view.*;
 import android.view.accessibility.*;
 import android.widget.*;
 import java.io.*;
+import java.util.List;
 import java.util.concurrent.*;
 
 public final class CaptureService extends AccessibilityService {
@@ -42,7 +43,7 @@ public final class CaptureService extends AccessibilityService {
     private long lastScroll, framed, overscrollDeadline;
     private File directory;
     private int generation, count, maxSwipeTravel;
-    private boolean continuous, swipeCanReachEnd;
+    private boolean continuous, swipeCanReachEnd, swipeRepeated;
 
     @Override protected void onServiceConnected() {
         windows = getSystemService(WindowManager.class);
@@ -91,7 +92,10 @@ public final class CaptureService extends AccessibilityService {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.BOTTOM | Gravity.END;
-        p.x = dp(8); p.y = dp(24);
+        // Keep the bar out of the home gesture's area. A tap that slides there starts the launcher's
+        // recents animation, which then takes the swipe that More sends to the app.
+        p.setFitInsetsTypes(WindowInsets.Type.systemBars() | WindowInsets.Type.mandatorySystemGestures());
+        p.x = dp(8); p.y = dp(8);
         windows.addView(bar, p);
         show(Stage.ARMED);
     }
@@ -223,6 +227,7 @@ public final class CaptureService extends AccessibilityService {
         lastScroll = 0;
         overscrollDeadline = 0;
         swipeCanReachEnd = false;
+        swipeRepeated = false;
         maxSwipeTravel = 0;
         if (target.window().isEmpty()) { message("This app has no visible window."); return; }
         show(Stage.READING);
@@ -269,48 +274,67 @@ public final class CaptureService extends AccessibilityService {
         obstacles.addAll(keyboards);
         PointF touch = target.swipeStart(r, length, dp(16) + spacing, obstacles);
         if (length <= 0 || touch == null) { finishStep(NO_CLEAR_SWIPE); return; }
-        int x = Math.round(touch.x), startY = Math.round(touch.y), releaseY = startY - length;
+        int x = Math.round(touch.x), startY = Math.round(touch.y);
         maxSwipeTravel = length + 1; // The release creeps one extra pixel.
         swipeCanReachEnd = remaining != null && remaining <= maxSwipeTravel;
         boolean canOverscroll = remaining == null || swipeCanReachEnd;
         show(Stage.SCROLLING);
-        // Hold the endpoint briefly to release with zero velocity and leave a reliable overlap.
-        int firstX = x - spacing, secondX = x + spacing;
-        var swipe = new GestureDescription.StrokeDescription(verticalPath(firstX, startY, releaseY), 0, 320, true);
-        var second = touchExploration ?
-                new GestureDescription.StrokeDescription(verticalPath(secondX, startY, releaseY), 0, 320, true) : null;
-        var drag = new GestureDescription.Builder().addStroke(swipe);
-        if (second != null) drag.addStroke(second);
-        int token = generation;
-        GestureResultCallback failed = new GestureResultCallback() {
-            @Override public void onCancelled(GestureDescription gesture) {
-                if (token == generation) finishStep("The swipe was interrupted. Save the captured portion.");
-            }
-        };
-        boolean accepted = dispatchGesture(drag.build(), new GestureResultCallback() {
-            @Override public void onCompleted(GestureDescription gesture) {
+        int firstX = x - spacing;
+        Integer secondX = touchExploration ? x + spacing : null;
+        swipe(generation, swipeLegs(length), 0, firstX, secondX, startY, null, null, canOverscroll);
+    }
+
+    /** Part of a swipe at a constant speed. */
+    record Leg(int pixels, int millis) {}
+
+    /**
+     * Slows a swipe down before it stops. Android predicts where a moving finger will be at the next
+     * frame, so a drag that stops at full speed carries the page past the endpoint and back again.
+     * The last leg holds the endpoint to release with zero velocity and leave a reliable overlap.
+     * A stationary pointer injects no moves. ScrollView, which React Native lists use, reads its
+     * fling velocity before it records the lift, so it would fling at the swipe's speed. Creeping
+     * one pixel keeps the latest samples near zero velocity.
+     */
+    static List<Leg> swipeLegs(int length) {
+        int slow = Math.round(length * 0.11f), slowest = Math.round(length * 0.03f);
+        return List.of(new Leg(length - slow - slowest, 200), new Leg(slow, 70), new Leg(slowest, 50), new Leg(1, 120));
+    }
+
+    /** Dispatches one leg and, once it completes, the next. A second finger moves alongside when given. */
+    private void swipe(int token, List<Leg> legs, int index, int firstX, Integer secondX, int y,
+                       GestureDescription.StrokeDescription first, GestureDescription.StrokeDescription second,
+                       boolean canOverscroll) {
+        Leg leg = legs.get(index);
+        int end = y - leg.pixels();
+        boolean last = index == legs.size() - 1;
+        var firstStroke = stroke(first, verticalPath(firstX, y, end), leg.millis(), !last);
+        var secondStroke = secondX == null ? null : stroke(second, verticalPath(secondX, y, end), leg.millis(), !last);
+        var gesture = new GestureDescription.Builder().addStroke(firstStroke);
+        if (secondStroke != null) gesture.addStroke(secondStroke);
+        boolean accepted = dispatchGesture(gesture.build(), new GestureResultCallback() {
+            @Override public void onCompleted(GestureDescription completed) {
                 if (token != generation) return;
-                show(Stage.READING);
-                // A stationary pointer injects no moves. ScrollView, which React Native lists use,
-                // reads its fling velocity before it records the lift, so it would fling at the
-                // swipe's speed. Creeping one pixel keeps the latest samples near zero velocity.
-                var releases = new GestureDescription.Builder().addStroke(
-                        swipe.continueStroke(verticalPath(firstX, releaseY, releaseY - 1), 0, 120, false));
-                if (second != null) releases.addStroke(
-                        second.continueStroke(verticalPath(secondX, releaseY, releaseY - 1), 0, 120, false));
-                GestureDescription release = releases.build();
-                if (!dispatchGesture(release, new GestureResultCallback() {
-                    @Override public void onCompleted(GestureDescription g) {
-                        if (token != generation) return;
-                        overscrollDeadline = overscrollSettleDeadline(canOverscroll, SystemClock.uptimeMillis());
-                        ui.postDelayed(() -> shoot(token, 0, 0), 32);
-                    }
-                    @Override public void onCancelled(GestureDescription g) { failed.onCancelled(g); }
-                }, ui)) failed.onCancelled(release);
+                if (last) {
+                    show(Stage.READING);
+                    overscrollDeadline = overscrollSettleDeadline(canOverscroll, SystemClock.uptimeMillis());
+                    ui.postDelayed(() -> shoot(token, 0, 0), 32);
+                    return;
+                }
+                swipe(token, legs, index + 1, firstX, secondX, end, firstStroke, secondStroke, canOverscroll);
             }
-            @Override public void onCancelled(GestureDescription gesture) { failed.onCancelled(gesture); }
+            @Override public void onCancelled(GestureDescription cancelled) { swipeInterrupted(token); }
         }, ui);
-        if (!accepted) failed.onCancelled(null);
+        if (!accepted) swipeInterrupted(token);
+    }
+
+    private void swipeInterrupted(int token) {
+        if (token == generation) finishStep("The swipe was interrupted. Save the captured portion.");
+    }
+
+    private static GestureDescription.StrokeDescription stroke(GestureDescription.StrokeDescription previous, Path path,
+                                                               int millis, boolean continues) {
+        return previous == null ? new GestureDescription.StrokeDescription(path, 0, millis, continues)
+                : previous.continueStroke(path, 0, millis, continues);
     }
 
     private static Path verticalPath(float x, float from, float to) {
@@ -331,6 +355,7 @@ public final class CaptureService extends AccessibilityService {
         }
         if (count == 0 && settle > 0 && target.node() == null) target = Target.select(window);
         int revision = motion.revision;
+        long readFrom = SystemClock.uptimeMillis();
         Viewport current = Viewport.read(target, Target.obstaclesAbove(window, getWindows(), true));
         if (count == 0 && current == null && settle < 3) {
             // Quick Tap can restore the window before its scrollable accessibility nodes are ready.
@@ -345,13 +370,24 @@ public final class CaptureService extends AccessibilityService {
         ScrollMotion.Estimate estimate = webChromeConflict ?
                 motion.verifyWebDistance(previous.childDistance(current, dp(2)), maxSwipeTravel) :
                 motion.distance(shift, originShift, maxSwipeTravel);
-        // While children agree on a shift that the scroll events contradict, give the events time
-        // to catch up: a native list can rebound after its last move, and Chrome can report a
-        // WebView's final offset a few hundred milliseconds after it stops. Only Chrome's offsets
-        // can still turn a pixel check of the children's shift into an exact distance.
-        if (settle < 6 && (shift instanceof Viewport.Distance || webChromeConflict) && (estimate == null ||
-                (webView && estimate.checkPixels() && estimate.low() == estimate.high()))) {
-            ui.postDelayed(() -> shoot(token, retry, settle + 1), 200);
+        boolean unmoved = previous != null && current != null && !motion.reported() && previous.unmoved(current);
+        // Chrome can report a scroll, and move its children, well after the page moves on screen.
+        if (unmoved && settle >= (webView ? 6 : 1)) {
+            if (swipeRepeated) { finishStep("The page didn’t scroll any further. Save the captured portion."); return; }
+            // Something else took the swipe, such as a system gesture that was still ending.
+            Log.d(TAG, "The page didn't move. Swiping again.");
+            swipeRepeated = true;
+            show(Stage.READY);
+            step();
+            return;
+        }
+        long remeasure = previous == null || settle >= 6 ? 0 : unmoved && !webView ? 50 : remeasureDelay(shift, estimate, webView);
+        if (remeasure > 0) {
+            Log.d(TAG, "Measuring again in " + remeasure + " ms: children " + shift.getClass().getSimpleName() +
+                    ", estimate " + estimate + ", " + motion);
+            // A list can move its last few pixels without another report to refresh cached positions.
+            if (estimate == null) clearCache();
+            ui.postDelayed(() -> shoot(token, retry, settle + 1), remeasure);
             return;
         }
         boolean canScroll = current != null && !motion.atReportedBottom() &&
@@ -363,6 +399,7 @@ public final class CaptureService extends AccessibilityService {
             ui.postDelayed(() -> shoot(token, retry, settle), stretchDelay);
             return;
         }
+        long shotFrom = SystemClock.uptimeMillis();
         takeScreenshotOfWindow(target.id(), getMainExecutor(), new TakeScreenshotCallback() {
             @Override public void onFailure(int reason) {
                 if (token != generation) return;
@@ -373,6 +410,7 @@ public final class CaptureService extends AccessibilityService {
             }
             @Override public void onSuccess(ScreenshotResult shot) {
                 HardwareBuffer buffer = shot.getHardwareBuffer();
+                long shotAt = SystemClock.uptimeMillis();
                 if (token != generation) { buffer.close(); return; }
                 if (motion.revision != revision) {
                     buffer.close();
@@ -392,6 +430,7 @@ public final class CaptureService extends AccessibilityService {
                 worker.execute(() -> {
                     Frames.Result result;
                     Integer distance;
+                    long measureFrom, writeFrom;
                     try (buffer) {
                         Bitmap gpu = Bitmap.wrapHardwareBuffer(buffer, shot.getColorSpace());
                         if (gpu == null) throw new IOException("Android returned an unreadable screenshot.");
@@ -403,7 +442,9 @@ public final class CaptureService extends AccessibilityService {
                         try {
                             aligned = Frames.alignWindow(image, area.window());
                             Rect bounds = current == null ? null : current.bounds();
+                            measureFrom = SystemClock.uptimeMillis();
                             distance = session.measure(aligned, area.window(), bounds, estimate);
+                            writeFrom = SystemClock.uptimeMillis();
                             result = session.add(aligned, area.window(), bounds, distance, directory);
                         } finally {
                             if (aligned != image) aligned.recycle();
@@ -414,15 +455,19 @@ public final class CaptureService extends AccessibilityService {
                         return;
                     }
                     boolean scrollArea = canScroll && session.hasScrollArea();
+                    long written = SystemClock.uptimeMillis();
+                    String timing = "read " + (shotFrom - readFrom) + ", screenshot " + (shotAt - shotFrom) + ", copy " +
+                            (measureFrom - shotAt) + ", measure " + (writeFrom - measureFrom) + ", write " + (written - writeFrom) + " ms";
                     ui.post(() -> {
                         if (token != generation) return;
                         motion.confirm(result == Frames.Result.ADDED ? distance : null);
                         // A late report can place the frame at the end of the range.
                         boolean offerMore = scrollArea && !Integer.valueOf(0).equals(motion.remaining());
                         Log.d(TAG, "Frame " + count + ": " + result + ", distance " + distance + ", estimate " + estimate +
-                                ", children " + shift + ", origin shift " + originShift + ", " + motionState);
+                                ", children " + shift + ", origin shift " + originShift + ", " + motionState + "; " + timing);
                         if (result != Frames.Result.ADDED) { finishStep(result.message); return; }
                         previous = current;
+                        swipeRepeated = false;
                         count++;
                         if (!offerMore) continuous = false;
                         show(offerMore ? Stage.READY : Stage.FINISHED);
@@ -432,6 +477,19 @@ public final class CaptureService extends AccessibilityService {
             }
         });
     }
+    /** How long to wait before measuring the same swipe again, or 0 when the estimate can be used. */
+    static long remeasureDelay(Viewport.Evidence shift, ScrollMotion.Estimate estimate, boolean webView) {
+        // A Compose list can creep a few pixels while its children are being read, so they disagree
+        // until it stops. Reading them again takes long enough that a short wait will do.
+        if (estimate == null && shift == Viewport.Conflict.INSTANCE && !webView) return 50;
+        // Other reports need time to catch up: a native list can rebound after its last move, and
+        // Chrome can report a WebView's final offset a few hundred milliseconds after it stops.
+        if (estimate == null) return 200;
+        // Only Chrome's offsets can still turn a pixel check of the children's shift into an exact distance.
+        return webView && shift != Viewport.Missing.INSTANCE && estimate.checkPixels() &&
+                estimate.low() == estimate.high() ? 200 : 0;
+    }
+
     static long overscrollSettleDeadline(boolean canOverscroll, long releasedAt) {
         // A swipe with no range, or one aimed at the end, can pull past it. Android's EdgeEffect spring
         // begins relaxing at lift, after the last scroll event, and child bounds omit the stretch.

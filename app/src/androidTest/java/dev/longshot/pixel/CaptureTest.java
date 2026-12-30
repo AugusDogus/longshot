@@ -1,11 +1,9 @@
 package dev.longshot.pixel;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.ContentResolver;
@@ -24,17 +22,27 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.WindowMetrics;
+import android.view.inspector.WindowInspector;
+import android.widget.Button;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -50,6 +58,8 @@ public class CaptureTest {
     private static final String SERVICE = "dev.longshot.pixel/dev.longshot.pixel.CaptureService";
     /** Mean RGB difference per channel above which a row doesn't match. Text antialiasing differs slightly. */
     private static final double ROW_TOLERANCE = 6;
+    /** Pixels a list can move back as touch positions round. */
+    private static final int ROUNDING = 2;
     private static Instrumentation instrumentation;
     private static UiAutomation automation;
     private static String enabledBefore;
@@ -58,9 +68,6 @@ public class CaptureTest {
         instrumentation = InstrumentationRegistry.getInstrumentation();
         // Without this flag, the test's own accessibility connection would suppress the service.
         automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        AccessibilityServiceInfo info = automation.getServiceInfo();
-        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
-        automation.setServiceInfo(info);
         enabledBefore = shell("settings get secure enabled_accessibility_services").trim();
         if (!enabledBefore.contains(SERVICE)) {
             String services = enabledBefore.isEmpty() || enabledBefore.equals("null") ? SERVICE : enabledBefore + ":" + SERVICE;
@@ -97,17 +104,25 @@ public class CaptureTest {
         assertCapturesWholeList(CaptureFixture.Layout.KEYBOARD, false);
     }
 
+    @Test public void swipesAgainWhenSomethingElseTakesTheSwipe() throws Exception {
+        assertCapturesWholeList(CaptureFixture.Layout.PAGE, false, true);
+    }
+
     private void assertCapturesWholeList(CaptureFixture.Layout layout, boolean continuous) throws Exception {
+        assertCapturesWholeList(layout, continuous, false);
+    }
+
+    private void assertCapturesWholeList(CaptureFixture.Layout layout, boolean continuous, boolean loseSwipe) throws Exception {
         shell("logcat -c");
         try {
-            capture(layout, continuous);
+            capture(layout, continuous, loseSwipe);
         } catch (AssertionError e) {
             // The service logs each frame and why a capture stopped.
             throw new AssertionError(e.getMessage() + "\n" + shell("logcat -d -s Longshot:D"), e);
         }
     }
 
-    private void capture(CaptureFixture.Layout layout, boolean continuous) throws Exception {
+    private void capture(CaptureFixture.Layout layout, boolean continuous, boolean loseSwipe) throws Exception {
         Context app = instrumentation.getTargetContext();
         Intent open = new Intent(app, CaptureFixture.class).putExtra(CaptureFixture.LAYOUT, layout.name());
         try (ActivityScenario<CaptureFixture> scenario = ActivityScenario.launch(open)) {
@@ -115,25 +130,34 @@ public class CaptureTest {
             SystemClock.sleep(1500);
             AtomicReference<Rect> list = new AtomicReference<>(), window = new AtomicReference<>();
             AtomicReference<Bitmap> content = new AtomicReference<>();
+            AtomicInteger scrolledBack = new AtomicInteger();
             scenario.onActivity(activity -> {
                 list.set(screenBounds(activity.target()));
                 window.set(screenBounds(activity.target().getRootView()));
                 content.set(activity.content());
+                activity.target().setOnScrollChangeListener((view, x, y, oldX, oldY) ->
+                        scrolledBack.accumulateAndGet(oldY - y, Math::max));
+                if (loseSwipe) activity.target().setOnTouchListener((view, event) -> {
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP) view.setOnTouchListener(null);
+                    return true;
+                });
             });
             long newestBefore = newestImage(app.getContentResolver());
             app.startActivity(new Intent(app, CaptureShortcutActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
 
-            await("Longshot to take the first frame", 10_000, () -> button("More") != null || button("Save") != null);
+            await("Longshot to take the first frame", 10_000, () -> barLabels().contains("Save"));
+            assertBarClearOfHomeGesture(app);
             if (continuous) {
-                holdAndRelease(button("More"));
+                holdAndRelease();
             } else {
-                for (int step = 0; step < 40 && button("More") != null; step++) {
-                    click(button("More"), AccessibilityNodeInfo.ACTION_CLICK);
-                    await("the step to finish", 15_000, () -> button("Save") != null);
+                for (int step = 0; step < 40 && offersMore(); step++) {
+                    onButton("More", Button::performClick);
+                    await("the step to finish", 15_000, () -> barLabels().contains("Save"));
                 }
             }
-            await("the capture to reach the end", 90_000, () -> button("More") == null && button("Save") != null);
-            click(button("Save"), AccessibilityNodeInfo.ACTION_CLICK);
+            await("the capture to reach the end", 90_000, CaptureTest::finished);
+            assertTrue("a swipe overshot and scrolled back " + scrolledBack.get() + " px", scrolledBack.get() <= ROUNDING);
+            onButton("Save", Button::performClick);
 
             Uri saved = awaitSavedImage(app.getContentResolver(), newestBefore);
             try {
@@ -184,38 +208,76 @@ public class CaptureTest {
         return new Rect(xy[0], xy[1], xy[0] + view.getWidth(), xy[1] + view.getHeight());
     }
 
-    /** A button on Longshot's floating bar, found the way an accessibility client would. */
-    private static AccessibilityNodeInfo button(String label) {
-        for (AccessibilityWindowInfo window : automation.getWindows()) {
-            if (window.getType() != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
-            AccessibilityNodeInfo root = window.getRoot();
-            if (root == null) continue;
-            List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(label);
-            for (AccessibilityNodeInfo node : found) if (label.contentEquals(node.getText())) return node;
-        }
-        return null;
+    /** A tap that slides into the home gesture's area starts the launcher, which takes the next swipe. */
+    private static void assertBarClearOfHomeGesture(Context app) {
+        WindowMetrics screen = app.getSystemService(WindowManager.class).getMaximumWindowMetrics();
+        int gestureTop = screen.getBounds().bottom -
+                screen.getWindowInsets().getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom;
+        Rect bar = new Rect();
+        onButton("Save", save -> bar.set(screenBounds(save.getRootView())));
+        assertTrue("the bar " + bar + " ends above the home gesture at " + gestureTop, !bar.isEmpty() && bar.bottom <= gestureTop);
     }
 
-    private static void click(AccessibilityNodeInfo button, int action) {
-        assertNotNull("Longshot's button", button);
-        assertTrue("Longshot's button accepts the action", button.performAction(action));
+    /**
+     * The labels on Longshot's floating bar. The service runs in this process, so one read on the
+     * main thread sees a whole stage, never the bar halfway between two.
+     */
+    private static Set<String> barLabels() {
+        Set<String> labels = new HashSet<>();
+        instrumentation.runOnMainSync(() -> {
+            for (Button button : barButtons()) labels.add(button.getText().toString());
+        });
+        return labels;
+    }
+
+    /** Main thread. */
+    private static List<Button> barButtons() {
+        List<Button> buttons = new ArrayList<>();
+        for (View window : WindowInspector.getGlobalWindowViews())
+            if (window.getContext() == CaptureService.connected && window instanceof ViewGroup bar)
+                for (int i = 0; i < bar.getChildCount(); i++) if (bar.getChildAt(i) instanceof Button button) buttons.add(button);
+        return buttons;
+    }
+
+    private static boolean offersMore() { return barLabels().contains("More"); }
+
+    private static boolean finished() {
+        Set<String> labels = barLabels();
+        return labels.contains("Save") && !labels.contains("More");
+    }
+
+    /** Runs an action on a button, and fails if the bar doesn't have it. */
+    private static void onButton(String label, Consumer<Button> action) {
+        AtomicBoolean found = new AtomicBoolean();
+        instrumentation.runOnMainSync(() -> {
+            for (Button button : barButtons()) if (label.contentEquals(button.getText())) {
+                found.set(true);
+                action.accept(button);
+                return;
+            }
+        });
+        assertTrue("Longshot's " + label + " button is on the bar", found.get());
     }
 
     /**
      * Holds More like a finger, past the long-press timeout, then lifts. Android drops a swipe
      * injected while a finger is down, so continuous capture must wait for the lift to start.
      */
-    private static void holdAndRelease(AccessibilityNodeInfo more) {
-        assertNotNull("Longshot's More button", more);
-        Rect bounds = new Rect();
-        more.getBoundsInScreen(bounds);
+    private static void holdAndRelease() {
+        // The bar grows as its buttons change. Touch More where it ends up, not where Save will be.
+        Rect bounds = new Rect(), before = new Rect();
+        await("the More button to settle", 5_000, () -> {
+            before.set(bounds);
+            onButton("More", more -> bounds.set(screenBounds(more)));
+            return !bounds.isEmpty() && bounds.equals(before);
+        });
         long down = SystemClock.uptimeMillis();
         inject(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0));
         SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 400);
-        assertNotNull("capture waits for the finger to lift", button("More"));
+        assertTrue("capture waits for the finger to lift", offersMore());
         long up = SystemClock.uptimeMillis();
         inject(MotionEvent.obtain(down, up, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0));
-        await("continuous capture to start after the lift", 5_000, () -> button("Stop") != null || button("More") == null);
+        await("continuous capture to start after the lift", 5_000, () -> !offersMore());
     }
 
     private static void inject(MotionEvent event) {

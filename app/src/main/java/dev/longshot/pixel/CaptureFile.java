@@ -17,6 +17,7 @@ import java.util.zip.DeflaterOutputStream;
 
 /** A lossless RGB spool. Replacing the overlap only commits after the new tail is on disk. */
 final class CaptureFile implements AutoCloseable {
+    private static final int BLOCK_ROWS = 64;
     private record Strip(File file, int rows) {}
     private final ArrayList<Strip> strips = new ArrayList<>();
     private final File directory;
@@ -35,18 +36,23 @@ final class CaptureFile implements AutoCloseable {
         if ((long) nextHeight * rowBytes > 192L * 1024 * 1024)
             throw new IOException("Capture reached the 192 MB working-size limit. Save this image and start another.");
         File file = File.createTempFile("rows-", ".rgb", directory);
-        try (OutputStream output = new BufferedOutputStream(new FileOutputStream(file), 65536)) {
-            int[] pixels = new int[width];
-            byte[] row = new byte[rowBytes];
-            for (int y = seam; y < image.getHeight(); y++) {
-                image.getPixels(pixels, 0, width, 0, y, width, 1);
-                int i = 1;
-                for (int rgb : pixels) {
-                    row[i++] = (byte)(rgb >> 16);
-                    row[i++] = (byte)(rgb >> 8);
-                    row[i++] = (byte)rgb;
+        try (OutputStream output = new FileOutputStream(file)) {
+            int[] pixels = new int[width * BLOCK_ROWS];
+            byte[] block = new byte[rowBytes * BLOCK_ROWS];
+            for (int y = seam; y < image.getHeight(); y += BLOCK_ROWS) {
+                int rows = Math.min(BLOCK_ROWS, image.getHeight() - y);
+                image.getPixels(pixels, 0, width, 0, y, width, rows);
+                int i = 0, pixel = 0;
+                for (int row = 0; row < rows; row++) {
+                    block[i++] = 0; // PNG's filter byte: none.
+                    for (int end = pixel + width; pixel < end; pixel++) {
+                        int rgb = pixels[pixel];
+                        block[i++] = (byte)(rgb >> 16);
+                        block[i++] = (byte)(rgb >> 8);
+                        block[i++] = (byte)rgb;
+                    }
                 }
-                output.write(row);
+                output.write(block, 0, i);
             }
         } catch (IOException | RuntimeException e) {
             file.delete();

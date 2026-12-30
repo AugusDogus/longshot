@@ -75,6 +75,9 @@ final class ScrollMotion {
 
     boolean otherScroller() { return otherScroller; }
 
+    /** Anything scrolled since the last frame, as far as the app reported. */
+    boolean reported() { return received || otherScroller || parentScrolled; }
+
     /** The reports since the last frame, for the service's log. */
     @Override public String toString() {
         return "reports " + (received ? (complete ? "deltas " + sum : "offsets") + " " + startOffset + "→" + endOffset
@@ -209,9 +212,11 @@ final class ScrollMotion {
         boolean incompleteDeltas = absolute == null && reportedMax <= 0 && !backwardsOffset && measured >= 0 && measured < shift;
         boolean discontinuousOffset = absolute != null && (backwardsOffset || rangeChanged)
                 && sum >= 0 && sum <= shift + (long) slack;
+        // A Compose list can still move a few pixels between reading its children and the screenshot.
+        int drift = rangeFollowsOffset ? slack : 0;
         return children.exactPositions() >= 4 && children.otherShift() == shift && !reverseDelta
                 && (incompleteDeltas || discontinuousOffset)
-                ? Estimate.between(shift, shift) : null;
+                ? Estimate.between(Math.max(1, shift - drift), shift + drift) : null;
     }
 
     private Estimate childEstimate(Viewport.Distance children, boolean confirmRounding) {

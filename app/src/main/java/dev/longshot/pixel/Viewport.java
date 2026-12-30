@@ -50,6 +50,19 @@ record Viewport(Rect bounds, Map<Anchor, Integer> tops) {
         return new Viewport(bounds, tops);
     }
 
+    /** Most children are still on screen, and none of them moved. */
+    boolean unmoved(Viewport next) {
+        if (!bounds.equals(next.bounds)) return false;
+        int still = 0;
+        for (var child : tops.entrySet()) {
+            Integer top = next.tops.get(child.getKey());
+            if (top == null) continue;
+            if (!top.equals(child.getValue())) return false;
+            still++;
+        }
+        return still >= 2 && still * 2 > tops.size();
+    }
+
     /** Two distinct child positions must agree. Pinned children contribute no movement. */
     Evidence childDistance(Viewport next) {
         return childDistance(next, 0);

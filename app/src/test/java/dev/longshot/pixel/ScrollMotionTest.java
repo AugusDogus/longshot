@@ -279,13 +279,13 @@ public class ScrollMotionTest {
         s.record(0, 37, 2358, 2458);
         s.record(0, -1, 2030, 2130);
         assertNull(distance(s, children(101), false));
-        assertEquals(ScrollMotion.Estimate.between(101, 101), distance(s, strongChildren(101), false));
+        assertEquals(ScrollMotion.Estimate.between(98, 104), distance(s, strongChildren(101), false));
         s.checkpoint();
         s.record(0, -1, 2131, 2130);
         assertNull(distance(s, strongChildren(500), false));
         s.checkpoint();
         s.record(0, -1, 2525, 2625);
-        assertEquals(ScrollMotion.Estimate.between(101, 101), distance(s, strongChildren(101), false));
+        assertEquals(ScrollMotion.Estimate.between(98, 104), distance(s, strongChildren(101), false));
     }
 
     @Test public void aLateOffsetWhileTheFrameIsMeasuredLocatesItOnceItsDistanceIsKnown() {
@@ -447,5 +447,19 @@ public class ScrollMotionTest {
         // With no scroll event at all, the children alone give the shift on screen.
         ScrollMotion quiet = new ScrollMotion(1);
         assertEquals(ScrollMotion.Estimate.exact(120), distance(quiet, children(120), false));
+    }
+
+    @Test public void aComposeListsLaterSwipesAllowForDriftBeforeTheScreenshot() {
+        // X's post screen: the offset jumps back as the first visible item changes.
+        var motion = new ScrollMotion(3);
+        motion.record(-1, -1, 384, 484);
+        motion.record(-1, -1, 763, 863);
+        motion.checkpoint();
+        motion.confirm(1106);
+        motion.record(-1, -1, 768, 868);
+        motion.record(-1, -1, 1159, 1259);
+        motion.record(-1, -1, 934, 1034);
+        assertEquals(new ScrollMotion.Estimate(1123, 1129, true, null),
+                motion.distance(new Viewport.Distance(1126, 15, 1126), 0, 1140));
     }
 }
